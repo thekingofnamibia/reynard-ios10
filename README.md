@@ -6,7 +6,7 @@
 
 Reynard is an independent Gecko-based web browser for jailbroken arm64 iOS 10 devices. It packages Firefox's Gecko 156 engine in a native iOS app, so older hardware can render modern web pages. The test target is an iPad Air 1 (iPad4,1) on iOS 10.3.3.
 
-Builds and the installable IPA are on the [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases) page. The `v0.1.0-ios10` release asset is the first build and does not include the post-release fixes below; build the current source for the newest changes. The newest local IPA is 156,067,915 bytes with SHA-256 `6cd32f033a692d1efa9c8e83fee00a12c6aea21fe19bb9b7c9a345b14b5d8f87`.
+Builds and the installable IPA are on the [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases) page. The `v0.1.0-ios10` release asset is the newest build: 156,067,915 bytes with SHA-256 `6cd32f033a692d1efa9c8e83fee00a12c6aea21fe19bb9b7c9a345b14b5d8f87`.
 
 > [!WARNING]
 > This is an experimental jailbroken build. It runs without a sandbox and uses private entitlements. Do not use it for banking, email, or other sensitive accounts. It cannot be installed from the App Store or TestFlight.
@@ -121,7 +121,7 @@ Use `--app PATH` to point at another `Reynard.app`, `--out FILE` for another IPA
 
 ## Install on the iPad
 
-1. Download `Reynard-Jailbroken.ipa` from [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases), or build it from source below. The release asset is the first build; build from current source to include the post-release fixes in this README.
+1. Download `Reynard-Jailbroken.ipa` from [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases), or build it from source below. The release asset includes the post-release fixes in this README.
 2. Copy the IPA to the device with Filza, SSH, or `ideviceinstaller`.
 3. Install it with Filza or your jailbreak installer. AppSync Unified must allow the signed package.
 4. Launch the app. If launch fails, collect the crash report from `/var/mobile/Library/Logs/CrashReporter/` and the syslog before changing the package.

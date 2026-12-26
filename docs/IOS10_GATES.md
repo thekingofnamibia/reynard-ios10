@@ -1,6 +1,6 @@
 # iOS 10 Compatibility Gates
 
-Status: **device launch confirmed on iPad Air 1 (iOS 10.3.3); post-release fixes are built locally and await device test (2026-12-26).** Gecko 156 built successfully for `aarch64-apple-ios10.0`, xtool 2.0.0-beta.5 built the app, and the newest local IPA is `dist/Reynard-Jailbroken.ipa` (156,067,915 bytes, SHA-256 `6cd32f033a692d1efa9c8e83fee00a12c6aea21fe19bb9b7c9a345b14b5d8f87`). It includes the post-release fixes listed below, including the upstream 9593607 toolbar offset backport, and passes 160 static checks with 2 toolchain warnings. The `v0.1.0-ios10` GitHub release asset is the earlier build (153,512,473 bytes, SHA-256 `aab967507897cb23ee60c46ac6cbcf2dbc269780c6b26d3b4e68096cdacbfb04`; 132 checks at that time) and does not include these fixes. On an iPad Air 1 (iOS 10.3.3) the app gets past `dyld`
+Status: **device launch confirmed on iPad Air 1 (iOS 10.3.3); post-release fixes are built locally and await device test (2026-12-26).** Gecko 156 built successfully for `aarch64-apple-ios10.0`, xtool 2.0.0-beta.5 built the app, and the newest local IPA is `dist/Reynard-Jailbroken.ipa` (156,067,915 bytes, SHA-256 `6cd32f033a692d1efa9c8e83fee00a12c6aea21fe19bb9b7c9a345b14b5d8f87`). It includes the post-release fixes listed below, including the upstream 9593607 toolbar offset backport, and passes 160 static checks with 2 toolchain warnings. The `v0.1.0-ios10` GitHub release asset was updated to this build (156,067,915 bytes, SHA-256 `6cd32f033a692d1efa9c8e83fee00a12c6aea21fe19bb9b7c9a345b14b5d8f87`). On an iPad Air 1 (iOS 10.3.3) the app gets past `dyld`
 for the earlier fixes, `libmozglue.dylib`, the CoreUI theme/asset abort, and the
 earlier `texImageIOSurface` WebRender crash. With local WebExtensions
 (`extensions.webextensions.remote=false`) and the NSExtension completion-API
@@ -27,7 +27,7 @@ drove the engine patch changes.
 
 ## Post-release fixes (2026-12-26)
 
-These changes came after the `v0.1.0-ios10` release asset. They are in the repository and in the newest local IPA; they were not yet tested on the iPad.
+These changes are in the repository and in the updated `v0.1.0-ios10` release asset; they were not yet tested on the iPad.
 
 - **System-font glyphs.** `CreateCTFontFromCGFontWithVariations` in `gfx/2d/ScaledFontMac.cpp` now keeps the supplied CoreText descriptor for installed faces that have no variation dictionary. On iOS 10 the system font has no variation dictionary, so CoreText shaping and measurement used a different face than WebRender drew and glyph IDs mapped to wrong characters. Patch: `patches/gfx/2d/ScaledFontMac.cpp.patch`.
 - **iOS 10 User-Agent.** `nsHttpHandler` now falls back to `kern.osrelease` minus 6 (Darwin 16 = iOS 10) when `kern.osproductversion` is missing, instead of a fixed `18_0`. Patch: `patches/netwerk/protocol/http/nsHttpHandler.cpp.patch`.
@@ -116,7 +116,7 @@ Test device: iPad Air 1 (`iPad4,1`), iOS 10.3.3 (`14G60`), bundle `reynard.bemly
   WebRender crash update below).
 - Still open: the next device launch test with the software WebRender pref and
   MacIOSurface helper guard, then page rendering. The GitHub `v0.1.0-ios10`
-  release asset predates the binary patches and resource changes.
+  release asset was later updated with the binary patches and resource changes.
 
 ## WebRender crash update (2026-12-25)
 
