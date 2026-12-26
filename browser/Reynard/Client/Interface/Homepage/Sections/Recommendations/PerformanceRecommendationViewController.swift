@@ -1,0 +1,449 @@
+//
+//  PerformanceRecommendationViewController.swift
+//  Reynard
+//
+//  Created by Minh Ton on 24/6/26.
+//
+
+import UIKit
+
+final class PerformanceRecommendationViewController: UIViewController, HomepageRecommendationViewController {
+    private enum UX {
+        static let horizontalInset: CGFloat = 2
+        static let sectionBottomSpacing: CGFloat = 24
+        static let cornerRadius: CGFloat = 17
+        static let labelSpacing: CGFloat = 8
+        static let buttonStackTopSpacing: CGFloat = 14
+        static let buttonSpacing: CGFloat = 22
+        static let buttonImageSpacing: CGFloat = 6
+        static let actionIconSize: CGFloat = 15
+        static let titleFontSize: CGFloat = 22
+        static let narrowContentTopInset: CGFloat = 24
+        static let narrowContentHorizontalInset: CGFloat = 20
+        static let narrowContentBottomInset: CGFloat = 24
+        static let wideContentTopInset: CGFloat = 28
+        static let wideContentHorizontalInset: CGFloat = 24
+        static let wideContentBottomInset: CGFloat = 28
+        static let expandedContentTopInset: CGFloat = 32
+        static let expandedContentHorizontalInset: CGFloat = 28
+        static let expandedContentBottomInset: CGFloat = 32
+    }
+    
+    private enum PerformanceRecommendationLink {
+        static let enableInAppJITGuide = URL(string: "https://github.com/thekingofnamibia/reynard-ios10#readme")!
+        static let installTrollStoreGuide = URL(string: "https://ios.cfw.guide/installing-trollstore/")!
+        static let downloadTrollStoreBuild = URL(string: "https://github.com/thekingofnamibia/reynard-ios10/releases/latest")!
+    }
+    
+    private enum PerformanceRecommendationAction {
+        case settings
+        case openURL(URL)
+    }
+    
+    private enum PerformanceRecommendationContent {
+        case enableInAppJIT
+        case installTrollStore
+        
+        var title: String {
+            return NSLocalizedString("Performance Recommendation", comment: "")
+        }
+        
+        var message: String {
+            switch self {
+            case .enableInAppJIT:
+                return NSLocalizedString("Enable JIT to improve performance and ensure websites work properly.", comment: "")
+            case .installTrollStore:
+                return NSLocalizedString("Install the TrollStore version of Reynard to enable JIT automatically for improved performance and to ensure websites work properly.", comment: "")
+            }
+        }
+        
+        var primaryButtonTitle: String {
+            switch self {
+            case .enableInAppJIT:
+                return NSLocalizedString("Learn More", comment: "")
+            case .installTrollStore:
+                return NSLocalizedString("Install TrollStore", comment: "")
+            }
+        }
+        
+        var secondaryButtonTitle: String {
+            switch self {
+            case .enableInAppJIT:
+                return NSLocalizedString("Open Settings", comment: "")
+            case .installTrollStore:
+                return NSLocalizedString("Download Reynard (.tipa)", comment: "")
+            }
+        }
+        
+        var primaryAction: PerformanceRecommendationAction {
+            switch self {
+            case .enableInAppJIT:
+                return .openURL(PerformanceRecommendationLink.enableInAppJITGuide)
+            case .installTrollStore:
+                return .openURL(PerformanceRecommendationLink.installTrollStoreGuide)
+            }
+        }
+        
+        var secondaryAction: PerformanceRecommendationAction {
+            switch self {
+            case .enableInAppJIT:
+                return .settings
+            case .installTrollStore:
+                return .openURL(PerformanceRecommendationLink.downloadTrollStoreBuild)
+            }
+        }
+    }
+    
+    weak var delegate: HomepageSectionDelegate?
+    
+    private var contentMode: HomepageContentMode = .embeddedNarrow
+    private var currentRecommendation: PerformanceRecommendationContent?
+    private var isPrivateBrowsing = false
+    
+    private let cardView: UIView = {
+        let view = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.layer.applyContinuousCornerCurve()
+        view.layer.cornerRadius = UX.cornerRadius
+        view.clipsToBounds = true
+        view.backgroundColor = .clear
+        return view
+    }()
+    
+    private let backgroundView: UIVisualEffectView = {
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: .appChromeMaterial))
+        view.appDisableBackdropBlurForIOS12()
+        view.contentView.backgroundColor = view.effect == nil ? .appSecondarySystemBackground : .clear
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.isUserInteractionEnabled = false
+        view.layer.applyContinuousCornerCurve()
+        view.layer.cornerRadius = UX.cornerRadius
+        view.clipsToBounds = true
+        return view
+    }()
+    
+    private let textStackView: UIStackView = {
+        let stackView = UIStackView()
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        stackView.axis = .vertical
+        stackView.alignment = .fill
+        stackView.distribution = .fill
+        stackView.spacing = UX.labelSpacing
+        return stackView
+    }()
+    
+    private let titleLabel: UILabel = {
+        let label = UILabel()
+        label.font = AppFontMetrics(forTextStyle: .title2).scaledFont(
+            for: .systemFont(ofSize: UX.titleFontSize, weight: .bold)
+        )
+        label.text = NSLocalizedString("Performance Recommendation", comment: "")
+        label.textAlignment = .left
+        label.textColor = .appLabel
+        label.numberOfLines = 0
+        label.adjustsFontForContentSizeCategory = true
+        return label
+    }()
+    
+    private let messageLabel: UILabel = {
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: .body)
+        label.text = NSLocalizedString("Enable JIT to improve performance and ensure websites work properly.", comment: "")
+        label.textAlignment = .left
+        label.textColor = .appSecondaryLabel
+        label.numberOfLines = 0
+        label.adjustsFontForContentSizeCategory = true
+        return label
+    }()
+    
+    private let buttonStackView: UIStackView = {
+        let stackView = UIStackView()
+        stackView.axis = .horizontal
+        stackView.alignment = .center
+        stackView.distribution = .fill
+        stackView.spacing = UX.buttonSpacing
+        return stackView
+    }()
+    
+    private let buttonTrailingSpacerView: UIView = {
+        let view = UIView()
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }()
+    
+    private lazy var primaryActionButton: UIButton = {
+        return makeActionButton(
+            title: NSLocalizedString("Learn More", comment: ""),
+            imageName: "reynard.arrow.up.right",
+            action: #selector(performPrimaryAction)
+        )
+    }()
+    
+    private lazy var secondaryActionButton: UIButton = {
+        return makeActionButton(
+            title: NSLocalizedString("Open Settings", comment: ""),
+            imageName: "reynard.gearshape",
+            action: #selector(performSecondaryAction)
+        )
+    }()
+    
+    // MARK: - Lifecycle
+    
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        configureView()
+        updateContentInsets()
+        updateRecommendationState()
+    }
+    
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        updateRecommendationState()
+    }
+    
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateActionButtonLayout()
+    }
+    
+    func setContentMode(_ contentMode: HomepageContentMode) {
+        guard self.contentMode != contentMode else {
+            return
+        }
+        
+        self.contentMode = contentMode
+        if isViewLoaded {
+            updateContentInsets()
+            updateRecommendationState()
+            updateActionButtonLayout()
+        }
+    }
+    
+    func setPrivateBrowsing(_ isPrivateBrowsing: Bool) {
+        guard self.isPrivateBrowsing != isPrivateBrowsing else {
+            return
+        }
+        
+        self.isPrivateBrowsing = isPrivateBrowsing
+        if isViewLoaded {
+            updateRecommendationState()
+        }
+    }
+    
+    static func isRecommendationShown(isPrivateBrowsing: Bool, contentMode: HomepageContentMode) -> Bool {
+        return resolvedContent(isPrivateBrowsing: isPrivateBrowsing, contentMode: contentMode) != nil
+    }
+    
+    // MARK: - Configuration
+    
+    private func configureView() {
+        configureAppearance()
+        configureHierarchy()
+        configureConstraints()
+    }
+    
+    private func configureAppearance() {
+        view.backgroundColor = .clear
+    }
+    
+    private func configureHierarchy() {
+        view.addSubview(cardView)
+        cardView.addSubview(backgroundView)
+        cardView.addSubview(textStackView)
+        
+        textStackView.addArrangedSubview(titleLabel)
+        textStackView.addArrangedSubview(messageLabel)
+        textStackView.addArrangedSubview(buttonStackView)
+        textStackView.appSetCustomSpacing(UX.buttonStackTopSpacing, after: messageLabel)
+        
+        buttonStackView.addArrangedSubview(primaryActionButton)
+        buttonStackView.addArrangedSubview(secondaryActionButton)
+        buttonStackView.addArrangedSubview(buttonTrailingSpacerView)
+    }
+    
+    private func configureConstraints() {
+        NSLayoutConstraint.activate([
+            cardView.topAnchor.constraint(equalTo: view.topAnchor),
+            cardView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: UX.horizontalInset),
+            cardView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -UX.horizontalInset),
+            cardView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -UX.sectionBottomSpacing),
+            
+            backgroundView.topAnchor.constraint(equalTo: cardView.topAnchor),
+            backgroundView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            backgroundView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            backgroundView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+            
+            textStackView.topAnchor.constraint(equalTo: cardView.layoutMarginsGuide.topAnchor),
+            textStackView.leadingAnchor.constraint(equalTo: cardView.layoutMarginsGuide.leadingAnchor),
+            textStackView.trailingAnchor.constraint(equalTo: cardView.layoutMarginsGuide.trailingAnchor),
+            textStackView.bottomAnchor.constraint(equalTo: cardView.layoutMarginsGuide.bottomAnchor),
+        ])
+    }
+    
+    private func makeActionButton(title: String, imageName: String, action: Selector) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        if #available(iOS 13.0, *) {
+            let configuration = UIImage.SymbolConfiguration(pointSize: UX.actionIconSize, weight: .regular)
+            button.setImage(UIImage(named: imageName, in: .main, with: configuration), for: .normal)
+        } else {
+            button.setImage(UIImage(named: imageName, in: .main, compatibleWith: nil), for: .normal)
+        }
+        button.tintColor = .appLabel
+        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        if #available(iOS 11.0, *) {
+            button.contentHorizontalAlignment = .leading
+        } else {
+            button.contentHorizontalAlignment = .left
+        }
+        button.semanticContentAttribute = .forceLeftToRight
+        button.titleEdgeInsets = UIEdgeInsets(top: 0, left: UX.buttonImageSpacing, bottom: 0, right: -UX.buttonImageSpacing)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.addTarget(self, action: action, for: .touchUpInside)
+        return button
+    }
+    
+    // MARK: - Actions
+    
+    @objc private func performPrimaryAction() {
+        perform(currentRecommendation?.primaryAction)
+    }
+    
+    @objc private func performSecondaryAction() {
+        perform(currentRecommendation?.secondaryAction)
+    }
+    
+    private func perform(_ action: PerformanceRecommendationAction?) {
+        guard let action else {
+            return
+        }
+        
+        switch action {
+        case .settings:
+            delegate?.homepageSectionDidSelectSettings(self)
+        case let .openURL(url):
+            delegate?.homepageSection(self, didRequestOpenURL: url, disposition: .currentTab)
+        }
+    }
+    
+    // MARK: - Layout
+    
+    private func updateContentInsets() {
+        cardView.layoutMargins = contentInsets
+    }
+    
+    private func updateRecommendationState() {
+        guard let content = resolvedContent else {
+            currentRecommendation = nil
+            view.isHidden = true
+            return
+        }
+        
+        currentRecommendation = content
+        updateRecommendationContent(content)
+        updateActionButtonLayout()
+        view.isHidden = false
+    }
+    
+    private func updateRecommendationContent(_ content: PerformanceRecommendationContent) {
+        titleLabel.text = content.title
+        messageLabel.text = content.message
+        primaryActionButton.setTitle(content.primaryButtonTitle, for: .normal)
+        secondaryActionButton.setTitle(content.secondaryButtonTitle, for: .normal)
+    }
+    
+    private func updateActionButtonLayout() {
+        let availableButtonWidth = cardView.bounds.width - cardView.layoutMargins.left - cardView.layoutMargins.right
+        guard availableButtonWidth > 0 else {
+            return
+        }
+        
+        let requiredHorizontalButtonWidth = primaryActionButton.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
+        + secondaryActionButton.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
+        + UX.buttonSpacing
+        
+        let usesVerticalButtons = requiredHorizontalButtonWidth > availableButtonWidth
+        buttonStackView.axis = usesVerticalButtons ? .vertical : .horizontal
+        buttonStackView.alignment = usesVerticalButtons ? .fill : .center
+        buttonStackView.spacing = usesVerticalButtons ? UX.labelSpacing : UX.buttonSpacing
+        buttonTrailingSpacerView.isHidden = usesVerticalButtons
+    }
+    
+    private var contentInsets: UIEdgeInsets {
+        switch contentMode {
+        case .embeddedNarrow, .detachedNarrow:
+            return UIEdgeInsets(
+                top: UX.narrowContentTopInset,
+                left: UX.narrowContentHorizontalInset,
+                bottom: UX.narrowContentBottomInset,
+                right: UX.narrowContentHorizontalInset
+            )
+        case .embeddedWide, .detachedWide:
+            return UIEdgeInsets(
+                top: UX.wideContentTopInset,
+                left: UX.wideContentHorizontalInset,
+                bottom: UX.wideContentBottomInset,
+                right: UX.wideContentHorizontalInset
+            )
+        case .embeddedExpanded:
+            return UIEdgeInsets(
+                top: UX.expandedContentTopInset,
+                left: UX.expandedContentHorizontalInset,
+                bottom: UX.expandedContentBottomInset,
+                right: UX.expandedContentHorizontalInset
+            )
+        }
+    }
+    
+    // MARK: - Helpers
+    
+    private var resolvedContent: PerformanceRecommendationContent? {
+        return Self.resolvedContent(isPrivateBrowsing: isPrivateBrowsing, contentMode: contentMode)
+    }
+    
+    private static func resolvedContent(isPrivateBrowsing: Bool, contentMode: HomepageContentMode) -> PerformanceRecommendationContent? {
+        guard Prefs.HomepageSettings.showsRecommendations else {
+            return nil
+        }
+        
+        if isPrivateBrowsing || contentMode.isDetached {
+            return nil
+        }
+        
+        if isiOS174OrNewer && !Prefs.JITSettings.isJITEnabled {
+            return .enableInAppJIT
+        }
+        
+        if shouldUseTrollStore {
+            return .installTrollStore
+        }
+        
+        return nil
+    }
+    
+    private static var isiOS174OrNewer: Bool {
+        if #available(iOS 17.4, *) {
+            return true
+        }
+        return false
+    }
+    
+    private static var shouldUseTrollStore: Bool {
+        if #available(iOS 17.0, *) {
+            if #unavailable(iOS 17.0.1) {
+                return !getEntitlementValue("com.apple.private.security.no-sandbox")
+            }
+        }
+        
+        if #available(iOS 14.0, *) {
+            if #unavailable(iOS 16.7) {
+                return !getEntitlementValue("com.apple.private.security.no-sandbox")
+            }
+        }
+        
+        return false
+    }
+}

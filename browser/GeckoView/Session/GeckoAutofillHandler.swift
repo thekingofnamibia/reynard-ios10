@@ -1,0 +1,329 @@
+//
+//  GeckoAutofillHandler.swift
+//  Reynard
+//
+//  Created by Minh Ton on 14/7/26.
+//
+
+import UIKit
+
+private enum CredentialEvent: String, CaseIterable {
+    case start = "GeckoView:StartAutofill"
+    case add = "GeckoView:AddAutofill"
+    case focus = "GeckoView:OnAutofillFocus"
+    case clear = "GeckoView:ClearAutofill"
+}
+
+private struct CredentialField {
+    let uuid: String
+    let formUuid: String?
+    let credentialRole: String
+    let isOneTimeCode: Bool
+    let origin: String?
+    
+    init?(_ payload: [String: Any?]) {
+        guard let uuid = payload["uuid"] as? String else {
+            return nil
+        }
+        self.uuid = uuid
+        formUuid = payload["rootUuid"] as? String
+        credentialRole = payload["credentialRole"] as? String ?? ""
+        isOneTimeCode = PayloadValue.bool(
+            payload["isOneTimeCode"] ?? nil
+        ) ?? false
+        origin = payload["origin"] as? String
+    }
+}
+
+private struct CredentialForm {
+    let uuid: String
+    let acceptsLoginCredentials: Bool
+    let fields: [String: CredentialField]
+    
+    init?(_ payload: [String: Any?]) {
+        guard let uuid = payload["uuid"] as? String else {
+            return nil
+        }
+        self.uuid = uuid
+        acceptsLoginCredentials = PayloadValue.bool(
+            payload["acceptsLoginCredentials"] ?? nil
+        ) ?? false
+        
+        var fields: [String: CredentialField] = [:]
+        if let children = payload["children"] as? [Any] {
+            for child in children {
+                guard let fieldPayload = child as? [String: Any?],
+                      let field = CredentialField(fieldPayload) else {
+                    continue
+                }
+                fields[field.uuid] = field
+            }
+        }
+        self.fields = fields
+    }
+}
+
+final class GeckoAutofillHandler: NSObject, GeckoSessionHandlerCommon {
+    let moduleName: String? = "GeckoViewAutofill"
+    let events = CredentialEvent.allCases.map(\.rawValue)
+    let enabled = true
+    
+    private weak var session: GeckoSession?
+    private var credentialForms: [String: CredentialForm] = [:]
+    private var focusedField: CredentialField?
+    private var autofillSessionId: String?
+    // Pending fill requests keyed by form UUID; each resolves with the
+    // credential values Gecko should apply to the form's fields.
+    private var fillCallbacks: [String: ([String: String]) -> Void] = [:]
+    
+    init(session: GeckoSession) {
+        self.session = session
+    }
+    
+    func handleMessage(type: String, message: [String: Any?]?, callback: EventCallback?) {
+        guard let event = CredentialEvent(rawValue: type) else {
+            callback?.sendError(GeckoHandlerError("unknown message \(type)").value)
+            return
+        }
+        
+        switch event {
+        case .start:
+            clearState(refreshSuggestions: true)
+            autofillSessionId = message?["sessionId"] as? String
+            callback?.sendSuccess(nil)
+        case .clear:
+            clearState(refreshSuggestions: true)
+            autofillSessionId = nil
+            callback?.sendSuccess(nil)
+        case .add:
+            guard let formPayload = message?["node"] as? [String: Any?],
+                  let form = CredentialForm(formPayload) else {
+                callback?.sendSuccess([:])
+                return
+            }
+            credentialForms[form.uuid] = form
+            // A refreshed form supersedes its older unresolved query.
+            if let replacedCallback = fillCallbacks.updateValue(
+                { values in callback?.sendSuccess(values) },
+                forKey: form.uuid
+            ) {
+                replacedCallback([:])
+            }
+            if focusedField?.formUuid == form.uuid {
+                refreshAutofillSuggestions()
+            }
+        case .focus:
+            let hadActiveAutofillFocus = hasActiveAutofillFocus()
+            let previousFieldUuid = focusedField?.uuid
+            let wasFirstResponder = session?.engineView?.isFirstResponder == true
+            if let fieldPayload = message?["node"] as? [String: Any?],
+               let field = CredentialField(fieldPayload) {
+                focusedField = field
+                activatePasswordInputForAutofill()
+            } else {
+                focusedField = nil
+            }
+            let hasAutofillFocus = hasActiveAutofillFocus()
+            let isGeometryRefresh = focusedField?.uuid == previousFieldUuid
+            if !isGeometryRefresh {
+                if focusedField == nil && hadActiveAutofillFocus {
+                    discardTextInputDocument()
+                }
+                if !hadActiveAutofillFocus,
+                   hasAutofillFocus,
+                   let view = session?.engineView,
+                   view.isFirstResponder {
+                    if wasFirstResponder {
+                        discardTextInputDocument()
+                        view.resignFirstResponder()
+                        view.becomeFirstResponder()
+                    }
+                } else if hadActiveAutofillFocus || hasAutofillFocus {
+                    refreshAutofillSuggestions()
+                }
+            }
+            callback?.sendSuccess(nil)
+        }
+    }
+    
+    // Call to GeckoEditableSupport.mm
+    func attach(to view: UIView) {
+        let selector = NSSelectorFromString("setAutofillDelegate:")
+        guard view.responds(to: selector) else {
+            fatalError("Unimplemented")
+        }
+        view.perform(selector, with: self)
+    }
+    
+    func detach(from view: UIView) {
+        let selector = NSSelectorFromString("setAutofillDelegate:")
+        guard view.responds(to: selector) else {
+            fatalError("Unimplemented")
+        }
+        view.perform(selector, with: nil)
+    }
+    
+    func close() {
+        clearState(refreshSuggestions: false)
+        autofillSessionId = nil
+    }
+    
+    @objc(autofillTextContentType)
+    func autofillTextContentType() -> UITextContentType? {
+        guard let focusedField else {
+            return nil
+        }
+        if focusedField.isOneTimeCode {
+            if #available(iOS 12.0, *) {
+                return .oneTimeCode
+            }
+            return nil
+        }
+        guard acceptsLoginCredentials() else {
+            return nil
+        }
+        switch focusedField.credentialRole {
+        case "username":
+            if #available(iOS 11.0, *) {
+                return .username
+            }
+            return nil
+        case "password", "current-password":
+            if #available(iOS 11.0, *) {
+                return .password
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+    
+    @objc(autofillOrigin)
+    func autofillOrigin() -> String? {
+        guard hasActiveAutofillFocus() else {
+            return nil
+        }
+        return focusedField?.origin
+    }
+    
+    @objc(acceptsLoginCredentials)
+    func acceptsLoginCredentials() -> Bool {
+        guard let focusedField,
+              let formUuid = focusedField.formUuid,
+              let form = credentialForms[formUuid],
+              form.acceptsLoginCredentials,
+              fillCallbacks[formUuid] != nil else {
+            return false
+        }
+        return ["username", "password", "current-password"].contains(
+            focusedField.credentialRole
+        )
+    }
+    
+    @objc(didSelectAutofillUsername:password:)
+    func didSelectAutofillUsername(_ username: String?, password: String?) {
+        guard acceptsLoginCredentials(),
+              let formUuid = focusedField?.formUuid,
+              let form = credentialForms[formUuid],
+              let fillCallback = fillCallbacks.removeValue(
+                forKey: formUuid
+              ) else {
+            return
+        }
+        
+        var valuesByField: [String: String] = [:]
+        if let username, !username.isEmpty,
+           let field = form.fields.values.first(where: {
+               $0.credentialRole == "username"
+           }) {
+            valuesByField[field.uuid] = username
+        }
+        if let password, !password.isEmpty {
+            let field = form.fields.values.first(where: {
+                $0.credentialRole == "current-password"
+            }) ?? form.fields.values.first(where: {
+                $0.credentialRole == "password"
+            })
+            if let field {
+                valuesByField[field.uuid] = password
+            }
+        }
+        
+        credentialForms.removeValue(forKey: formUuid)
+        fillCallback(valuesByField)
+        if focusedField?.formUuid == formUuid {
+            refreshAutofillSuggestions()
+        }
+    }
+    
+    @objc(didSelectOneTimeCode:)
+    func didSelectOneTimeCode(_ value: String) {
+        guard let session,
+              let sessionId = autofillSessionId,
+              let field = focusedField,
+              field.isOneTimeCode,
+              !value.isEmpty else {
+            return
+        }
+        session.dispatcher.query(
+            type: "GeckoView:Autofill:FillOneTimeCode",
+            message: [
+                "sessionId": sessionId,
+                "fieldUuid": field.uuid,
+                "value": value,
+            ]
+        ) { _ in
+        }
+    }
+    
+    private func clearState(refreshSuggestions shouldRefresh: Bool) {
+        let hadActiveAutofillFocus = hasActiveAutofillFocus()
+        let callbacks = Array(fillCallbacks.values)
+        fillCallbacks.removeAll()
+        for callback in callbacks {
+            callback([:])
+        }
+        credentialForms.removeAll()
+        focusedField = nil
+        if shouldRefresh && hadActiveAutofillFocus {
+            refreshAutofillSuggestions()
+        }
+    }
+    
+    private func hasActiveAutofillFocus() -> Bool {
+        return focusedField?.isOneTimeCode == true || acceptsLoginCredentials()
+    }
+    
+    private func refreshAutofillSuggestions() {
+        session?.engineView?.reloadInputViews()
+    }
+    
+    
+    // Call to GeckoEditableSupport.mm
+    // Mirror WebKit's focus-transition teardown in WKContentView _hideKeyboard,
+    // that UIKit must discard the previous text-input document before it queries
+    // the new field's content type and private AutoFill context.
+    private func discardTextInputDocument() {
+        guard let view = session?.engineView else {
+            return
+        }
+        let selector = NSSelectorFromString("setInputDelegate:")
+        guard view.responds(to: selector) else {
+            fatalError("Unimplemented")
+        }
+        view.perform(selector, with: nil)
+    }
+    
+    
+    // Call to GeckoEditableSupport.mm
+    private func activatePasswordInputForAutofill() {
+        guard let view = session?.engineView else {
+            return
+        }
+        let selector = NSSelectorFromString("activatePasswordInputForAutofill")
+        guard view.responds(to: selector) else {
+            fatalError("Unimplemented")
+        }
+        view.perform(selector)
+    }
+}

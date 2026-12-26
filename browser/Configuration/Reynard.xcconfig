@@ -1,0 +1,24 @@
+CURRENT_VERSION = 0.13.1
+CURRENT_BUILD = b080a71
+APP_DISPLAY_NAME = Reynard
+
+IPHONEOS_DEPLOYMENT_TARGET = 10.0
+ARCHS = arm64
+VALID_ARCHS = arm64
+
+ENABLE_BITCODE = NO
+
+GECKO_DIST = $(SRCROOT)/../engine/firefox/obj-aarch64-apple-ios/dist
+
+HEADER_SEARCH_PATHS = $(inherited) $(GECKO_DIST)/include $(GECKO_DIST)/include/GeckoView $(SRCROOT)/GeckoView
+LIBRARY_SEARCH_PATHS = $(inherited) $(GECKO_DIST)/bin
+FRAMEWORK_SEARCH_PATHS = $(inherited) $(BUILT_PRODUCTS_DIR)
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @loader_path/Frameworks
+// iOS 10 port: build the app with Xcode 13.4.x. Xcode 14+ dropped deployment
+// targets below iOS 11, and Xcode 26 does not support this deployment floor.
+// The old iOS 12 workaround linked Xcode 26's clang/21/libclang_rt.ios.a for
+// ___chkstk_darwin; that path does not exist in Xcode 13.4, so it is removed.
+// Revalidate Release undefined symbols on the chosen toolchain and add a
+// toolchain-specific runtime fallback only if the link actually needs it.
+OTHER_LDFLAGS = $(inherited)
+SWIFT_OBJC_BRIDGING_HEADER = $(SRCROOT)/Reynard/Bridging/Reynard-Bridging-Header.h

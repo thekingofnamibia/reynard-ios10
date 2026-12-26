@@ -1,0 +1,21 @@
+diff --git a/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp b/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp
+index c1b40e0..91efa2c 100644
+--- a/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp
++++ b/gfx/skia/skia/src/ports/SkTypeface_mac_ct.cpp
+@@ -723,6 +723,7 @@
+ 
+ CFArrayRef SkTypeface_Mac::getVariationAxes() const {
+     fInitVariationAxes([this]{
++#if !defined(SK_BUILD_FOR_IOS)
+         // Prefer kCTFontVariationAxesAttribute, faster since it doesn't localize axis names.
+         SkUniqueCFRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(fFontRef.get()));
+         SkUniqueCFRef<CFTypeRef> cf(
+@@ -733,6 +734,8 @@
+             cf.release();
+             return;
+         }
++#endif
++        // iOS 10 does not provide kCTFontVariationAxesAttribute.
+         fVariationAxes.reset(CTFontCopyVariationAxes(fFontRef.get()));
+     });
+     return fVariationAxes.get();

@@ -1,0 +1,44 @@
+diff --git a/dom/media/platforms/apple/AppleDecoderModule.cpp b/dom/media/platforms/apple/AppleDecoderModule.cpp
+index c506877..d524adf 100644
+--- a/dom/media/platforms/apple/AppleDecoderModule.cpp
++++ b/dom/media/platforms/apple/AppleDecoderModule.cpp
+@@ -104,4 +104,5 @@ DecodeSupportSet AppleDecoderModule::SupportsMimeType(
+       aMimeType.EqualsLiteral("audio/mp4a-latm") ||
+-      MP4Decoder::IsH264(aMimeType) || VPXDecoder::IsVP9(aMimeType) ||
+-      AOMDecoder::IsAV1(aMimeType) || MP4Decoder::IsHEVC(aMimeType);
++      aMimeType.EqualsLiteral("audio/mpeg") || MP4Decoder::IsH264(aMimeType) ||
++      VPXDecoder::IsVP9(aMimeType) || AOMDecoder::IsAV1(aMimeType) ||
++      MP4Decoder::IsHEVC(aMimeType);
+   DecodeSupportSet supportType{};
+@@ -230,9 +230,29 @@ bool AppleDecoderModule::CanCreateHWDecoder(const MediaCodec& aCodec) {
+   if (!gfx::gfxVars::CanUseHardwareVideoDecoding() || XRE_IsUtilityProcess()) {
+     return false;
+   }
+-
++
++#ifdef XP_MACOSX
+   if (!VTIsHardwareDecodeSupported(GetCMVideoCodecType(aCodec))) {
+     return false;
+   }
++#else
++  // iOS 10 does not provide VTIsHardwareDecodeSupported. Resolve the optional
++  // symbol at run time and treat a missing symbol as no hardware support.
++  using VTIsHardwareDecodeSupportedFn = Boolean (*)(CMVideoCodecType);
++  static VTIsHardwareDecodeSupportedFn sVTIsHardwareDecodeSupported = [] {
++    void* handle = dlopen(
++        "/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox",
++        RTLD_LAZY | RTLD_LOCAL);
++    if (!handle) {
++      return static_cast<VTIsHardwareDecodeSupportedFn>(nullptr);
++    }
++    return reinterpret_cast<VTIsHardwareDecodeSupportedFn>(
++        dlsym(handle, "VTIsHardwareDecodeSupported"));
++  }();
++  if (!sVTIsHardwareDecodeSupported ||
++      !sVTIsHardwareDecodeSupported(GetCMVideoCodecType(aCodec))) {
++    return false;
++  }
++#endif
+-
++
+   // H264 hardware decoding has been supported since macOS 10.6 on most Intel

@@ -1,0 +1,81 @@
+diff --git a/dom/media/platforms/apple/AppleVTDecoder.cpp b/dom/media/platforms/apple/AppleVTDecoder.cpp
+index 6881412889f5..d6d0d8f31858 100644
+--- a/dom/media/platforms/apple/AppleVTDecoder.cpp
++++ b/dom/media/platforms/apple/AppleVTDecoder.cpp
+@@ -6,6 +6,9 @@
+ 
+ #include <CoreVideo/CVPixelBufferIOSurface.h>
+ #include <IOSurface/IOSurfaceRef.h>
++#ifdef MOZ_WIDGET_UIKIT
++#  include <TargetConditionals.h>
++#endif
+ 
+ #include <limits>
+ 
+@@ -65,7 +68,13 @@ AppleVTDecoder::AppleVTDecoder(const VideoInfo& aConfig,
+       mKnowsCompositor(aKnowsCompositor)
+ #ifdef MOZ_WIDGET_UIKIT
+       ,
++#  if TARGET_OS_SIMULATOR
+       mUseSoftwareImages(true)
++#  else
++      mUseSoftwareImages(!aKnowsCompositor ||
++                         aKnowsCompositor->GetWebRenderCompositorType() ==
++                             layers::WebRenderCompositor::SOFTWARE)
++#  endif
+ #else
+       ,
+       mUseSoftwareImages(aKnowsCompositor &&
+@@ -435,7 +435,9 @@
+ 
+ CFStringRef CGColorSpaceNameForFrame(gfx::TransferFunction aTransferFunction,
+                                      gfx::ColorSpace2 aColorPrimaries) {
+-  if (__builtin_available(macOS 11.0, *)) {
++  // NOTE: __builtin_available(macOS ...) is constantly true on iOS;
++  // always spell out the iOS version too.
++  if (__builtin_available(iOS 14.0, macOS 11.0, *)) {
+     if (aTransferFunction == gfx::TransferFunction::PQ) {
+       return kCGColorSpaceITUR_2100_PQ;
+     }
+@@ -766,7 +766,14 @@ MediaResult AppleVTDecoder::InitializeSession() {
+   CFBooleanRef isUsingHW = nullptr;
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability-new"
++  // The HW-decoder query key is annotated iOS 17+ in the SDK but
++  // weak-linked: a missing key only fails this query (flag stays false).
++  // Proven harmless on iOS 12.5.8 (device-tested).
+   rv = VTSessionCopyProperty(
+       mSession,
+       kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+       kCFAllocatorDefault, &isUsingHW);
+   if (rv == noErr) {
++#pragma clang diagnostic pop
++
+     mIsHardwareAccelerated = isUsingHW == kCFBooleanTrue;
+@@ -827,4 +827,9 @@ CFDictionaryRef AppleVTDecoder::CreateDecoderSpecification() {
+ CFDictionaryRef AppleVTDecoder::CreateDecoderSpecification() {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability-new"
++  // The HW spec key is annotated iOS 17+ in the SDK but resolves on
++  // iOS 12 (a nil key would crash CFDictionaryCreate below, yet sessions
++  // create fine on device 12.5.8).
+   const void* specKeys[] = {
+       kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder};
+   const void* specValues[1];
+@@ -881,9 +890,15 @@ CFDictionaryRef AppleVTDecoder::CreateOutputConfiguration() {
+       std::size(IOSurfaceKeys), &kCFTypeDictionaryKeyCallBacks,
+       &kCFTypeDictionaryValueCallBacks));
+ 
++  const void* compatibilityKey =
++#ifdef MOZ_WIDGET_UIKIT
++      kCVPixelBufferOpenGLESCompatibilityKey;
++#else
++      kCVPixelBufferOpenGLCompatibilityKey;
++#endif
+   const void* outputKeys[] = {kCVPixelBufferIOSurfacePropertiesKey,
+                               kCVPixelBufferPixelFormatTypeKey,
+-                              kCVPixelBufferOpenGLCompatibilityKey};
++                              compatibilityKey};
+   const void* outputValues[] = {IOSurfaceProperties, PixelFormatTypeNumber,
+                                 kCFBooleanTrue};
+   static_assert(std::size(outputKeys) == std::size(outputValues),

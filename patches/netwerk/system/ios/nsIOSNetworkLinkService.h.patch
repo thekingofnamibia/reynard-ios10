@@ -1,0 +1,97 @@
+diff --git a/netwerk/system/ios/nsIOSNetworkLinkService.h b/netwerk/system/ios/nsIOSNetworkLinkService.h
+new file mode 100644
+index 0000000..9d0c62b
+--- /dev/null
++++ b/netwerk/system/ios/nsIOSNetworkLinkService.h
+@@ -0,0 +1,91 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* This source code is introduced during the work of an iOS 13+ browser
++ * https://github.com/minh-ton/reynard-browser in Feb 2026.
++ * iOS 10 fallback added for the Reynard iOS 10 port. */
++
++#ifndef NSIOSNETWORKLINKSERVICE_H_
++#define NSIOSNETWORKLINKSERVICE_H_
++
++#include <SystemConfiguration/SystemConfiguration.h>
++#include <dispatch/dispatch.h>
++
++#include "mozilla/Mutex.h"
++#include "mozilla/net/DNS.h"
++#include "nsINetworkLinkService.h"
++#include "nsIObserver.h"
++#include "nsString.h"
++#include "nsTArray.h"
++
++class nsIOSNetworkLinkService final : public nsINetworkLinkService,
++                                      public nsIObserver {
++ public:
++  NS_DECL_THREADSAFE_ISUPPORTS
++  NS_DECL_NSINETWORKLINKSERVICE
++  NS_DECL_NSIOBSERVER
++
++  nsIOSNetworkLinkService();
++
++  nsresult Init();
++  nsresult Shutdown();
++
++  struct PathState {
++    bool mLinkUp = true;
++    bool mStatusKnown = false;
++    bool mExpensive = false;
++    bool mConstrained = false;
++    bool mHasIPv4 = false;
++    bool mHasIPv6 = false;
++    bool mVPNDetected = false;
++    bool mProxyDetected = false;
++    bool mPrivateDNSDetected = false;
++    uint32_t mLinkType = nsINetworkLinkService::LINK_TYPE_UNKNOWN;
++    nsCString mNetworkID;
++  };
++
++ private:
++  virtual ~nsIOSNetworkLinkService();
++
++  // Network.framework path (iOS 12+). The void* path argument is an
++  // nw_path_t. Keeping that type out of the header avoids exposing an
++  // iOS 12-only type in unguarded availability contexts.
++  void ProcessPathUpdate(void* aPath);
++  nsCString NetworkIDForPath(void* aPath, PathState& aState);
++  bool VPNDetectedForPath(void* aPath);
++  bool PrivateDNSDetectedForPath(void* aPath);
++  nsresult InitNetworkMonitor();
++  void ShutdownNetworkMonitor();
++
++  // SystemConfiguration fallback (iOS 10).
++  void ProcessReachabilityUpdate(SCNetworkReachabilityFlags aFlags);
++  nsresult InitReachability();
++  static void ReachabilityCallback(SCNetworkReachabilityRef aTarget,
++                                   SCNetworkReachabilityFlags aFlags,
++                                   void* aInfo);
++
++  // Shared state and notification pipeline.
++  void ApplyPathUpdate(const PathState& aNewState);
++  bool ProxyDetected();
++  void UpdateDNSConfig();
++  void NotifyObservers(const char* aTopic, const char* aData);
++
++  mozilla::Mutex mMutex;
++  PathState mState MOZ_GUARDED_BY(mMutex);
++  nsTArray<nsCString> mDNSSuffixList MOZ_GUARDED_BY(mMutex);
++  nsTArray<mozilla::net::NetAddr> mResolvers MOZ_GUARDED_BY(mMutex);
++
++  // Network.framework objects, stored as void* so this header does not
++  // reference iOS 12-only types. They are cast and used only inside
++  // availability-guarded code in the .mm file.
++  void* mMonitor = nullptr;
++  void* mPath = nullptr;
++
++  // SystemConfiguration fallback state.
++  SCNetworkReachabilityRef mReachability = nullptr;
++
++  dispatch_queue_t mQueue = nullptr;
++};
++
++#endif  // NSIOSNETWORKLINKSERVICE_H_

@@ -1,0 +1,804 @@
+diff --git a/netwerk/system/ios/nsIOSNetworkLinkService.mm b/netwerk/system/ios/nsIOSNetworkLinkService.mm
+new file mode 100644
+index 0000000..b8b2af5
+--- /dev/null
++++ b/netwerk/system/ios/nsIOSNetworkLinkService.mm
+@@ -0,0 +1,798 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* This source code is introduced during the work of an iOS 13+ browser
++ * https://github.com/minh-ton/reynard-browser in Feb 2026.
++ * iOS 10 fallback added for the Reynard iOS 10 port. */
++
++#include "nsIOSNetworkLinkService.h"
++
++#include <net/if.h>
++#include <netinet/in.h>
++#include <resolv.h>
++#include <algorithm>
++#include <vector>
++
++#include <CFNetwork/CFProxySupport.h>
++
++#if __has_include(<Network/Network.h>)
++#  include <Network/Network.h>
++#  define REYNARD_HAVE_NETWORK_FRAMEWORK 1
++#else
++#  define REYNARD_HAVE_NETWORK_FRAMEWORK 0
++#endif
++
++#include "LinkServiceCommon.h"
++#include "mozilla/Base64.h"
++#include "mozilla/Logging.h"
++#include "mozilla/SHA1.h"
++#include "mozilla/Services.h"
++#include "mozilla/StaticPrefs_network.h"
++#include "nsCOMPtr.h"
++#include "nsIObserverService.h"
++#include "nsNetAddr.h"
++#include "nsPrintfCString.h"
++#include "nsServiceManagerUtils.h"
++#include "nsThreadUtils.h"
++
++using namespace mozilla;
++
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++extern "C" {
++void nw_path_enumerate_resolver_configs(
++    nw_path_t aPath, bool (^aBlock)(nw_resolver_config_t aResolverConfig))
++    __attribute__((weak_import));
++uint32_t nw_resolver_config_get_protocol(nw_resolver_config_t aResolverConfig)
++    __attribute__((weak_import));
++}
++#endif
++
++static LazyLogModule gNotifyAddrLog("nsIOSNetworkLinkService");
++#define LOG(args) MOZ_LOG(gNotifyAddrLog, mozilla::LogLevel::Debug, args)
++
++static Atomic<bool, Relaxed> sHasNonLocalIPv6{true};
++
++// Queue-specific key used to avoid dispatch_sync on the queue itself when
++// Shutdown() is reached from a block running on mQueue.
++static char kNetworkLinkQueueKey;
++
++NS_IMPL_ISUPPORTS(nsIOSNetworkLinkService, nsINetworkLinkService, nsIObserver)
++
++nsIOSNetworkLinkService::nsIOSNetworkLinkService()
++    : mMutex("nsIOSNetworkLinkService::mMutex") {}
++
++nsIOSNetworkLinkService::~nsIOSNetworkLinkService() { Shutdown(); }
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetIsLinkUp(bool* aIsUp) {
++  MutexAutoLock lock(mMutex);
++  *aIsUp = mState.mLinkUp;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetLinkStatusKnown(bool* aIsKnown) {
++  MutexAutoLock lock(mMutex);
++  *aIsKnown = mState.mStatusKnown;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetLinkType(uint32_t* aLinkType) {
++  NS_ENSURE_ARG_POINTER(aLinkType);
++
++  MutexAutoLock lock(mMutex);
++  *aLinkType = mState.mLinkType;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
++  MutexAutoLock lock(mMutex);
++  aNetworkID = mState.mNetworkID;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetDnsSuffixList(nsTArray<nsCString>& aDnsSuffixList) {
++  MutexAutoLock lock(mMutex);
++  aDnsSuffixList.Clear();
++  aDnsSuffixList.AppendElements(mDNSSuffixList);
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetNativeResolvers(
++    nsTArray<mozilla::net::NetAddr>& aResolvers) {
++  MutexAutoLock lock(mMutex);
++  aResolvers.Clear();
++  aResolvers.AppendElements(mResolvers);
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetResolvers(
++    nsTArray<RefPtr<nsINetAddr>>& aResolvers) {
++  nsTArray<mozilla::net::NetAddr> addresses;
++  nsresult rv = GetNativeResolvers(addresses);
++  if (NS_FAILED(rv)) {
++    return rv;
++  }
++
++  aResolvers.Clear();
++  for (const auto& addr : addresses) {
++    aResolvers.AppendElement(MakeRefPtr<nsNetAddr>(&addr));
++  }
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::GetPlatformDNSIndications(
++    uint32_t* aPlatformDNSIndications) {
++  NS_ENSURE_ARG_POINTER(aPlatformDNSIndications);
++
++  bool proxyDetected =
++      StaticPrefs::network_notify_checkForProxies() && ProxyDetected();
++  MutexAutoLock lock(mMutex);
++  mState.mProxyDetected = proxyDetected;
++  uint32_t indications = nsINetworkLinkService::NONE_DETECTED;
++  if (mState.mVPNDetected) {
++    indications |= nsINetworkLinkService::VPN_DETECTED;
++  }
++  if (mState.mProxyDetected) {
++    indications |= nsINetworkLinkService::PROXY_DETECTED;
++  }
++  if (mState.mPrivateDNSDetected) {
++    indications |= nsINetworkLinkService::PRIVATE_DNS_DETECTED;
++  }
++  *aPlatformDNSIndications = indications;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsIOSNetworkLinkService::Observe(nsISupports* aSubject, const char* aTopic,
++                                 const char16_t* aData) {
++  if (!strcmp(aTopic, "xpcom-shutdown")) {
++    Shutdown();
++  }
++
++  return NS_OK;
++}
++
++static uint32_t LinkTypeForPath(void* aPathVoid) {
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (__builtin_available(iOS 12.0, *)) {
++    nw_path_t aPath = static_cast<nw_path_t>(aPathVoid);
++    if (nw_path_uses_interface_type(aPath, nw_interface_type_wifi)) {
++      return nsINetworkLinkService::LINK_TYPE_WIFI;
++    }
++    if (nw_path_uses_interface_type(aPath, nw_interface_type_cellular)) {
++      return nsINetworkLinkService::LINK_TYPE_MOBILE;
++    }
++    if (nw_path_uses_interface_type(aPath, nw_interface_type_wired)) {
++      return nsINetworkLinkService::LINK_TYPE_ETHERNET;
++    }
++  }
++#endif
++
++  return nsINetworkLinkService::LINK_TYPE_UNKNOWN;
++}
++
++static void HashCString(SHA1Sum& aSHA1, const nsCString& aValue) {
++  aSHA1.update(aValue.get(), aValue.Length());
++}
++
++nsCString nsIOSNetworkLinkService::NetworkIDForPath(void* aPathVoid,
++                                                    PathState& aState) {
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (__builtin_available(iOS 12.0, *)) {
++    nw_path_t aPath = static_cast<nw_path_t>(aPathVoid);
++    auto hashKeys = MakeUnique<std::vector<nsCString>>();
++    auto* hashKeysPtr = hashKeys.get();
++
++    nw_path_enumerate_interfaces(aPath, ^bool(nw_interface_t aInterface) {
++      nsAutoCString key;
++      const char* name = nw_interface_get_name(aInterface);
++      key.AppendPrintf("%s:%u:%u", name ? name : "",
++                       nw_interface_get_index(aInterface),
++                       nw_interface_get_type(aInterface));
++      hashKeysPtr->push_back(std::move(key));
++      return true;
++    });
++
++    // nw_path_enumerate_gateways (and the nw_endpoint_* accessors it uses) are
++    // iOS 13+; guard so they are weak-imported and skipped on iOS 12, where the
++    // network id is computed without gateway information.
++    if (__builtin_available(iOS 13.0, *)) {
++      nw_path_enumerate_gateways(aPath, ^bool(nw_endpoint_t aGateway) {
++        char* address = nw_endpoint_copy_address_string(aGateway);
++        if (address) {
++          nsAutoCString key("gateway:"_ns);
++          key.Append(address);
++          hashKeysPtr->push_back(std::move(key));
++          free(address);
++        } else {
++          const char* hostname = nw_endpoint_get_hostname(aGateway);
++          if (!hostname) {
++            return true;
++          }
++          nsAutoCString key("gateway:"_ns);
++          key.Append(hostname);
++          hashKeysPtr->push_back(std::move(key));
++        }
++        return true;
++      });
++    }
++
++    if (hashKeys->empty()) {
++      return ""_ns;
++    }
++
++    hashKeys->push_back(nsPrintfCString("ipv4:%d", aState.mHasIPv4));
++    hashKeys->push_back(nsPrintfCString("ipv6:%d", aState.mHasIPv6));
++    hashKeys->push_back(nsPrintfCString("expensive:%d", aState.mExpensive));
++    hashKeys->push_back(nsPrintfCString("constrained:%d", aState.mConstrained));
++    hashKeys->push_back(nsPrintfCString("type:%u", aState.mLinkType));
++    std::sort(hashKeys->begin(), hashKeys->end());
++
++    SHA1Sum sha1;
++    SeedNetworkId(sha1);
++    for (const auto& key : *hashKeys) {
++      HashCString(sha1, key);
++    }
++
++    uint8_t digest[SHA1Sum::kHashSize];
++    sha1.finish(digest);
++
++    nsAutoCString digestString(reinterpret_cast<char*>(digest),
++                               SHA1Sum::kHashSize);
++    nsAutoCString output;
++    nsresult rv = Base64Encode(digestString, output);
++    MOZ_RELEASE_ASSERT(NS_SUCCEEDED(rv));
++    return output;
++  }
++#endif
++
++  return ""_ns;
++}
++
++bool nsIOSNetworkLinkService::VPNDetectedForPath(void* aPathVoid) {
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (__builtin_available(iOS 12.0, *)) {
++    nw_path_t aPath = static_cast<nw_path_t>(aPathVoid);
++    __block bool vpnDetected = false;
++    nw_path_enumerate_interfaces(aPath, ^bool(nw_interface_t aInterface) {
++      const char* name = nw_interface_get_name(aInterface);
++      if (!name) {
++        return true;
++      }
++
++      if (!strncmp(name, "tap", 3) || !strncmp(name, "tun", 3) ||
++          !strncmp(name, "ppp", 3) || !strncmp(name, "ipsec", 5) ||
++          !strncmp(name, "utun", 4)) {
++        vpnDetected = true;
++        return false;
++      }
++
++      return true;
++    });
++
++    return vpnDetected;
++  }
++#endif
++
++  return false;
++}
++
++bool nsIOSNetworkLinkService::PrivateDNSDetectedForPath(void* aPathVoid) {
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (__builtin_available(iOS 12.0, *)) {
++    if (!nw_path_enumerate_resolver_configs ||
++        !nw_resolver_config_get_protocol) {
++      return false;
++    }
++
++    nw_path_t aPath = static_cast<nw_path_t>(aPathVoid);
++    static constexpr uint32_t kTLSResolverProtocol = 1;
++    static constexpr uint32_t kHTTPSResolverProtocol = 2;
++    __block bool privateDNSDetected = false;
++    nw_path_enumerate_resolver_configs(
++        aPath, ^bool(nw_resolver_config_t aResolverConfig) {
++          uint32_t protocol = nw_resolver_config_get_protocol(aResolverConfig);
++          if (protocol == kTLSResolverProtocol ||
++              protocol == kHTTPSResolverProtocol) {
++            privateDNSDetected = true;
++            return false;
++          }
++          return true;
++        });
++    return privateDNSDetected;
++  }
++#endif
++
++  return false;
++}
++
++static bool ProxySettingEnabled(CFDictionaryRef aSettings, CFStringRef aKey) {
++  CFTypeRef value = CFDictionaryGetValue(aSettings, aKey);
++  if (!value) {
++    return false;
++  }
++
++  CFTypeID type = CFGetTypeID(value);
++  if (type == CFNumberGetTypeID()) {
++    int enabled = 0;
++    return CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberIntType,
++                            &enabled) &&
++           enabled != 0;
++  }
++
++  if (type == CFBooleanGetTypeID()) {
++    return CFBooleanGetValue(static_cast<CFBooleanRef>(value));
++  }
++
++  return false;
++}
++
++bool nsIOSNetworkLinkService::ProxyDetected() {
++  CFDictionaryRef settings = CFNetworkCopySystemProxySettings();
++  if (!settings) {
++    return false;
++  }
++
++  bool detected =
++      ProxySettingEnabled(settings, kCFNetworkProxiesHTTPEnable) ||
++      ProxySettingEnabled(settings, kCFNetworkProxiesProxyAutoConfigEnable);
++  CFRelease(settings);
++
++  return detected;
++}
++
++static void AppendResolver(nsTArray<mozilla::net::NetAddr>& aResolvers,
++                           const sockaddr* aAddress) {
++  if (!aAddress) {
++    return;
++  }
++
++  mozilla::net::NetAddr addr{};
++  if (aAddress->sa_family == AF_INET) {
++    const auto* sin = reinterpret_cast<const struct sockaddr_in*>(aAddress);
++    addr.inet.family = AF_INET;
++    addr.inet.port = sin->sin_port;
++    addr.inet.ip = sin->sin_addr.s_addr;
++  } else if (aAddress->sa_family == AF_INET6) {
++    const auto* sin6 = reinterpret_cast<const struct sockaddr_in6*>(aAddress);
++    addr.inet6.family = AF_INET6;
++    addr.inet6.port = sin6->sin6_port;
++    addr.inet6.flowinfo = sin6->sin6_flowinfo;
++    memcpy(&addr.inet6.ip, &sin6->sin6_addr, sizeof(addr.inet6.ip.u8));
++    addr.inet6.scope_id = sin6->sin6_scope_id;
++  } else {
++    return;
++  }
++
++  if (!aResolvers.Contains(addr)) {
++    aResolvers.AppendElement(addr);
++  }
++}
++
++void nsIOSNetworkLinkService::UpdateDNSConfig() {
++  nsTArray<nsCString> suffixes;
++  nsTArray<mozilla::net::NetAddr> resolvers;
++
++  struct __res_state res;
++  if (res_ninit(&res) == 0) {
++    for (int i = 0; i < MAXDNSRCH; i++) {
++      if (!res.dnsrch[i]) {
++        break;
++      }
++      suffixes.AppendElement(nsCString(res.dnsrch[i]));
++    }
++
++    for (int i = 0; i < res.nscount; i++) {
++      AppendResolver(resolvers,
++                     reinterpret_cast<const sockaddr*>(&res.nsaddr_list[i]));
++    }
++    res_ndestroy(&res);
++  }
++
++  bool suffixesChanged = false;
++  {
++    MutexAutoLock lock(mMutex);
++    suffixesChanged = mDNSSuffixList != suffixes;
++    mDNSSuffixList = std::move(suffixes);
++    mResolvers = std::move(resolvers);
++  }
++
++  if (suffixesChanged) {
++    RefPtr<nsIOSNetworkLinkService> self = this;
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "nsIOSNetworkLinkService::UpdateDNSConfig", [self]() {
++          self->NotifyObservers(NS_DNS_SUFFIX_LIST_UPDATED_TOPIC, nullptr);
++        }));
++  }
++}
++
++void nsIOSNetworkLinkService::ProcessPathUpdate(void* aPathVoid) {
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (@available(iOS 12.0, *)) {
++    nw_path_t aPath = static_cast<nw_path_t>(aPathVoid);
++    PathState newState;
++    nw_path_status_t status = nw_path_get_status(aPath);
++    newState.mStatusKnown = status != nw_path_status_invalid;
++    newState.mLinkUp = status == nw_path_status_satisfied;
++    newState.mExpensive = nw_path_is_expensive(aPath);
++    // nw_path_is_constrained is iOS 13+; guard so it is weak-imported and not
++    // called on iOS 12 (a strong reference fails to bind at launch there).
++    if (__builtin_available(iOS 13.0, *)) {
++      newState.mConstrained = nw_path_is_constrained(aPath);
++    } else {
++      newState.mConstrained = false;
++    }
++    newState.mHasIPv4 = nw_path_has_ipv4(aPath);
++    newState.mHasIPv6 = nw_path_has_ipv6(aPath);
++    newState.mVPNDetected = VPNDetectedForPath(aPathVoid);
++    newState.mPrivateDNSDetected = PrivateDNSDetectedForPath(aPathVoid);
++    newState.mProxyDetected =
++        StaticPrefs::network_notify_checkForProxies() && ProxyDetected();
++    newState.mLinkType = LinkTypeForPath(aPathVoid);
++    if (newState.mLinkUp) {
++      newState.mNetworkID = NetworkIDForPath(aPathVoid, newState);
++    }
++
++    ApplyPathUpdate(newState);
++  }
++#endif
++}
++
++void nsIOSNetworkLinkService::ProcessReachabilityUpdate(
++    SCNetworkReachabilityFlags aFlags) {
++  PathState newState;
++
++  bool reachable = (aFlags & kSCNetworkReachabilityFlagsReachable) != 0;
++  bool connectionRequired =
++      (aFlags & kSCNetworkReachabilityFlagsConnectionRequired) != 0;
++  bool connectionOnDemand =
++      (aFlags & kSCNetworkReachabilityFlagsConnectionOnDemand) != 0;
++  bool connectionOnTraffic =
++      (aFlags & kSCNetworkReachabilityFlagsConnectionOnTraffic) != 0;
++  bool interventionRequired =
++      (aFlags & kSCNetworkReachabilityFlagsInterventionRequired) != 0;
++  bool canEstablishConnection =
++      (connectionOnDemand || connectionOnTraffic) && !interventionRequired;
++
++  newState.mStatusKnown = true;
++  newState.mLinkUp =
++      reachable && (!connectionRequired || canEstablishConnection);
++  newState.mLinkType = (aFlags & kSCNetworkReachabilityFlagsIsWWAN)
++                           ? nsINetworkLinkService::LINK_TYPE_MOBILE
++                           : nsINetworkLinkService::LINK_TYPE_WIFI;
++
++  // SystemConfiguration cannot report these path properties. Keep IPv4 and
++  // IPv6 support optimistic so IPv6-only networks are not ruled out, and use
++  // unknown/empty values for everything else.
++  newState.mHasIPv4 = true;
++  newState.mHasIPv6 = true;
++  newState.mExpensive = false;
++  newState.mConstrained = false;
++  newState.mVPNDetected = false;
++  newState.mPrivateDNSDetected = false;
++  newState.mProxyDetected =
++      StaticPrefs::network_notify_checkForProxies() && ProxyDetected();
++
++  ApplyPathUpdate(newState);
++}
++
++// static
++void nsIOSNetworkLinkService::ReachabilityCallback(
++    SCNetworkReachabilityRef aTarget, SCNetworkReachabilityFlags aFlags,
++    void* aInfo) {
++  (void)aTarget;
++  auto* self = static_cast<nsIOSNetworkLinkService*>(aInfo);
++  if (self) {
++    self->ProcessReachabilityUpdate(aFlags);
++  }
++}
++
++void nsIOSNetworkLinkService::ApplyPathUpdate(const PathState& aNewState) {
++  sHasNonLocalIPv6 = aNewState.mHasIPv6;
++
++  bool firstUpdate = false;
++  bool linkChanged = false;
++  bool pathChanged = false;
++  bool linkTypeChanged = false;
++  bool networkIDChanged = false;
++  {
++    MutexAutoLock lock(mMutex);
++    firstUpdate = !mState.mStatusKnown;
++    linkChanged = mState.mLinkUp != aNewState.mLinkUp ||
++                  mState.mStatusKnown != aNewState.mStatusKnown;
++    pathChanged = mState.mExpensive != aNewState.mExpensive ||
++                  mState.mConstrained != aNewState.mConstrained ||
++                  mState.mHasIPv4 != aNewState.mHasIPv4 ||
++                  mState.mHasIPv6 != aNewState.mHasIPv6 ||
++                  mState.mVPNDetected != aNewState.mVPNDetected ||
++                  mState.mProxyDetected != aNewState.mProxyDetected ||
++                  mState.mPrivateDNSDetected != aNewState.mPrivateDNSDetected ||
++                  mState.mLinkType != aNewState.mLinkType ||
++                  mState.mNetworkID != aNewState.mNetworkID;
++    linkTypeChanged = mState.mLinkType != aNewState.mLinkType;
++    networkIDChanged = mState.mNetworkID != aNewState.mNetworkID;
++    mState = aNewState;
++  }
++
++  UpdateDNSConfig();
++
++  RefPtr<nsIOSNetworkLinkService> self = this;
++  if (linkChanged) {
++    const char* data = nullptr;
++    if (!aNewState.mStatusKnown) {
++      data = NS_NETWORK_LINK_DATA_UNKNOWN;
++    } else {
++      data = aNewState.mLinkUp ? NS_NETWORK_LINK_DATA_UP
++                               : NS_NETWORK_LINK_DATA_DOWN;
++    }
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "nsIOSNetworkLinkService::ApplyPathUpdate link", [self, data]() {
++          self->NotifyObservers(NS_NETWORK_LINK_TOPIC, data);
++        }));
++  } else if (!firstUpdate && pathChanged &&
++             StaticPrefs::network_notify_changed()) {
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "nsIOSNetworkLinkService::ApplyPathUpdate path", [self]() {
++          self->NotifyObservers(NS_NETWORK_LINK_TOPIC,
++                                NS_NETWORK_LINK_DATA_CHANGED);
++        }));
++  }
++
++  if (!firstUpdate && linkTypeChanged) {
++    const char* data = NS_NETWORK_LINK_TYPE_UNKNOWN;
++    if (aNewState.mLinkType == nsINetworkLinkService::LINK_TYPE_WIFI) {
++      data = NS_NETWORK_LINK_TYPE_WIFI;
++    } else if (aNewState.mLinkType == nsINetworkLinkService::LINK_TYPE_MOBILE) {
++      data = NS_NETWORK_LINK_TYPE_MOBILE;
++    } else if (aNewState.mLinkType ==
++               nsINetworkLinkService::LINK_TYPE_ETHERNET) {
++      data = NS_NETWORK_LINK_TYPE_ETHERNET;
++    }
++
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "nsIOSNetworkLinkService::ApplyPathUpdate link type", [self, data]() {
++          self->NotifyObservers(NS_NETWORK_LINK_TYPE_TOPIC, data);
++        }));
++  }
++
++  if (!firstUpdate && networkIDChanged) {
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "nsIOSNetworkLinkService::ApplyPathUpdate network id", [self]() {
++          self->NotifyObservers(NS_NETWORK_ID_CHANGED_TOPIC, nullptr);
++        }));
++  }
++}
++
++nsresult nsIOSNetworkLinkService::InitNetworkMonitor() {
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (@available(iOS 12.0, *)) {
++    nw_path_monitor_t monitor = nw_path_monitor_create();
++    if (!monitor) {
++      return NS_ERROR_FAILURE;
++    }
++    mMonitor = static_cast<void*>(monitor);
++
++    RefPtr<nsIOSNetworkLinkService> self = this;
++    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t aPath) {
++      if (@available(iOS 12.0, *)) {
++        nw_path_t retainedPath = static_cast<nw_path_t>(nw_retain(aPath));
++        void* oldPathVoid = nullptr;
++        {
++          MutexAutoLock lock(self->mMutex);
++          if (self->mPath &&
++              nw_path_is_equal(static_cast<nw_path_t>(self->mPath),
++                               retainedPath)) {
++            nw_release(retainedPath);
++            return;
++          }
++          oldPathVoid = self->mPath;
++          self->mPath = static_cast<void*>(retainedPath);
++        }
++        if (oldPathVoid) {
++          nw_release(static_cast<nw_path_t>(oldPathVoid));
++        }
++
++        // Hold an extra reference while processing. Shutdown() may clear
++        // self->mPath after the monitor is cancelled, and this keeps the path
++        // alive until ProcessPathUpdate() returns.
++        nw_path_t processingPath =
++            static_cast<nw_path_t>(nw_retain(retainedPath));
++        self->ProcessPathUpdate(static_cast<void*>(processingPath));
++        nw_release(processingPath);
++      }
++    });
++
++    nw_path_monitor_set_queue(monitor, mQueue);
++    nw_path_monitor_start(monitor);
++    return NS_OK;
++  }
++#endif
++
++  return NS_ERROR_FAILURE;
++}
++
++void nsIOSNetworkLinkService::ShutdownNetworkMonitor() {
++  void* monitorVoid = mMonitor;
++  mMonitor = nullptr;
++  if (!monitorVoid) {
++    return;
++  }
++
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (@available(iOS 12.0, *)) {
++    nw_path_monitor_t monitor = static_cast<nw_path_monitor_t>(monitorVoid);
++    nw_path_monitor_cancel(monitor);
++    nw_release(monitor);
++  }
++#endif
++}
++
++nsresult nsIOSNetworkLinkService::InitReachability() {
++  struct sockaddr_in zeroAddress {};
++  zeroAddress.sin_len = static_cast<uint8_t>(sizeof(zeroAddress));
++  zeroAddress.sin_family = AF_INET;
++
++  mReachability = SCNetworkReachabilityCreateWithAddress(
++      kCFAllocatorDefault,
++      reinterpret_cast<const struct sockaddr*>(&zeroAddress));
++  if (!mReachability) {
++    return NS_ERROR_FAILURE;
++  }
++
++  SCNetworkReachabilityContext context = {0, this, nullptr, nullptr, nullptr};
++  if (!SCNetworkReachabilitySetCallback(mReachability, ReachabilityCallback,
++                                        &context)) {
++    CFRelease(mReachability);
++    mReachability = nullptr;
++    return NS_ERROR_FAILURE;
++  }
++
++  if (!SCNetworkReachabilitySetDispatchQueue(mReachability, mQueue)) {
++    SCNetworkReachabilitySetCallback(mReachability, nullptr, nullptr);
++    CFRelease(mReachability);
++    mReachability = nullptr;
++    return NS_ERROR_FAILURE;
++  }
++
++  // Seed the state synchronously. This runs on the Init() thread and avoids a
++  // self-retaining block on mQueue, so Shutdown() can always drain the queue
++  // from any thread other than the queue itself.
++  SCNetworkReachabilityFlags flags = 0;
++  if (SCNetworkReachabilityGetFlags(mReachability, &flags)) {
++    ProcessReachabilityUpdate(flags);
++  }
++
++  return NS_OK;
++}
++
++nsresult nsIOSNetworkLinkService::Init() {
++  nsresult rv;
++  nsCOMPtr<nsIObserverService> observerService =
++      mozilla::services::GetObserverService();
++  if (!observerService) {
++    return NS_ERROR_FAILURE;
++  }
++
++  rv = observerService->AddObserver(this, "xpcom-shutdown", false);
++  NS_ENSURE_SUCCESS(rv, rv);
++
++  mQueue = dispatch_queue_create("org.mozilla.network-link-service.ios",
++                                 DISPATCH_QUEUE_SERIAL);
++  if (!mQueue) {
++    return NS_ERROR_FAILURE;
++  }
++  dispatch_queue_set_specific(mQueue, &kNetworkLinkQueueKey,
++                              &kNetworkLinkQueueKey, nullptr);
++
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (@available(iOS 12.0, *)) {
++    if (NS_SUCCEEDED(InitNetworkMonitor())) {
++      return NS_OK;
++    }
++    // Network.framework monitor setup failed; still provide link state via the
++    // SystemConfiguration fallback.
++    LOG(("Network.framework path monitor failed; using reachability fallback"));
++    ShutdownNetworkMonitor();
++  }
++#endif
++
++  rv = InitReachability();
++  if (NS_FAILED(rv)) {
++    return rv;
++  }
++
++  return NS_OK;
++}
++
++nsresult nsIOSNetworkLinkService::Shutdown() {
++  nsCOMPtr<nsIObserverService> observerService =
++      mozilla::services::GetObserverService();
++  if (observerService) {
++    observerService->RemoveObserver(this, "xpcom-shutdown");
++  }
++
++  dispatch_queue_t queue = mQueue;
++  bool onQueue = queue && dispatch_get_specific(&kNetworkLinkQueueKey) ==
++                              &kNetworkLinkQueueKey;
++
++  SCNetworkReachabilityRef reachability = mReachability;
++  mReachability = nullptr;
++  if (reachability) {
++    SCNetworkReachabilitySetCallback(reachability, nullptr, nullptr);
++    SCNetworkReachabilitySetDispatchQueue(reachability, nullptr);
++    if (onQueue) {
++      // No queued callback can touch this ref from the serial queue while we
++      // are running on it; release it now and skip the queue drain below.
++      CFRelease(reachability);
++      reachability = nullptr;
++    }
++  }
++
++  if (mMonitor) {
++    ShutdownNetworkMonitor();
++  }
++
++  if (queue) {
++    mQueue = nullptr;
++    if (!onQueue) {
++      // Wait for callbacks already running or queued on the serial queue before
++      // releasing the path or reachability state they can access.
++      dispatch_sync(queue, ^{});
++    }
++    dispatch_release(queue);
++  }
++
++  if (reachability) {
++    CFRelease(reachability);
++  }
++
++#if REYNARD_HAVE_NETWORK_FRAMEWORK
++  if (@available(iOS 12.0, *)) {
++    void* pathVoid = nullptr;
++    {
++      MutexAutoLock lock(mMutex);
++      pathVoid = mPath;
++      mPath = nullptr;
++    }
++    if (pathVoid) {
++      nw_release(static_cast<nw_path_t>(pathVoid));
++    }
++  }
++#endif
++
++  {
++    MutexAutoLock lock(mMutex);
++    mPath = nullptr;
++  }
++
++  return NS_OK;
++}
++
++void nsIOSNetworkLinkService::NotifyObservers(const char* aTopic,
++                                              const char* aData) {
++  MOZ_ASSERT(NS_IsMainThread());
++
++  LOG(("nsIOSNetworkLinkService::NotifyObservers: topic:%s data:%s\n", aTopic,
++       aData ? aData : ""));
++
++  nsCOMPtr<nsIObserverService> observerService =
++      mozilla::services::GetObserverService();
++  if (observerService) {
++    observerService->NotifyObservers(
++        static_cast<nsINetworkLinkService*>(this), aTopic,
++        aData ? NS_ConvertASCIItoUTF16(aData).get() : nullptr);
++  }
++}
++
++// static
++bool nsINetworkLinkService::HasNonLocalIPv6Address() {
++  return sHasNonLocalIPv6;
++}

@@ -1,0 +1,58 @@
+name: iOS 10 Static Checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/main.yml"
+      - "browser/**"
+      - "docs/**"
+      - "patches/**"
+      - "tools/**"
+      - "README.md"
+  pull_request:
+    paths:
+      - ".github/workflows/main.yml"
+      - "browser/**"
+      - "docs/**"
+      - "patches/**"
+      - "tools/**"
+      - "README.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reynard-ios10-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-checks:
+    name: Static iOS 10 compatibility checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run iOS 10 gate checker
+        run: python3 tools/development/check-ios10-gates.py
+
+      - name: Validate JSON resources
+        run: |
+          python3 - <<'PY'
+          import json
+          for path in [
+              "browser/Reynard/Resources/Localizable.xcstrings",
+              "browser/Reynard/Resources/Assets.xcassets/AccentColor.colorset/Contents.json",
+          ]:
+              with open(path, encoding="utf-8") as handle:
+                  json.load(handle)
+              print("OK", path)
+          PY
