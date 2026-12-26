@@ -6,6 +6,8 @@
 
 Reynard is an independent Gecko-based web browser for jailbroken arm64 iOS 10 devices. It packages Firefox's Gecko 156 engine in a native iOS app, so older hardware can render modern web pages. The test target is an iPad Air 1 (iPad4,1) on iOS 10.3.3.
 
+Builds and the installable IPA are on the [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases) page.
+
 > [!WARNING]
 > This is an experimental jailbroken build. It runs without a sandbox and uses private entitlements. Do not use it for banking, email, or other sensitive accounts. It cannot be installed from the App Store or TestFlight.
 
@@ -136,9 +138,10 @@ python3 tools/release/prepare-ios10-resources.py "$WORK/Payload/Reynard.app"
 
 ## Install on the iPad
 
-1. Copy `dist/Reynard-Jailbroken.ipa` to the device with Filza, SSH, or `ideviceinstaller`.
-2. Install it with Filza or your jailbreak installer. AppSync Unified must allow the signed package.
-3. Launch the app. If launch fails, collect the crash report from `/var/mobile/Library/Logs/CrashReporter/` and the syslog before changing the package.
+1. Download `Reynard-Jailbroken.ipa` from [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases), or build it from source below.
+2. Copy the IPA to the device with Filza, SSH, or `ideviceinstaller`.
+3. Install it with Filza or your jailbreak installer. AppSync Unified must allow the signed package.
+4. Launch the app. If launch fails, collect the crash report from `/var/mobile/Library/Logs/CrashReporter/` and the syslog before changing the package.
 
 The package uses bundle ID `reynard.bemly.moe` and is signed with entitlements from:
 
