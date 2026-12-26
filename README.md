@@ -6,7 +6,7 @@
 
 Reynard is an independent Gecko-based web browser for jailbroken arm64 iOS 10 devices. It packages Firefox's Gecko 156 engine in a native iOS app, so older hardware can render modern web pages. The test target is an iPad Air 1 (iPad4,1) on iOS 10.3.3.
 
-Builds and the installable IPA are on the [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases) page.
+Builds and the installable IPA are on the [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases) page. The `v0.1.0-ios10` release asset is the first build and does not include the post-release fixes below; build the current source for the newest changes. The newest local IPA is 156,067,915 bytes with SHA-256 `6cd32f033a692d1efa9c8e83fee00a12c6aea21fe19bb9b7c9a345b14b5d8f87`.
 
 > [!WARNING]
 > This is an experimental jailbroken build. It runs without a sandbox and uses private entitlements. Do not use it for banking, email, or other sensitive accounts. It cannot be installed from the App Store or TestFlight.
@@ -18,9 +18,10 @@ Builds and the installable IPA are on the [Releases](https://github.com/thekingo
 | Gecko engine | Built for `aarch64-apple-ios` with deployment target 10.0. |
 | App | Built with xtool 2.0.0-beta.5 for `arm64-apple-ios10.0`. |
 | Device test | Confirmed on iPad Air 1 (iPad4,1), iOS 10.3.3 (14G60) on 2026-12-26. The app installs, launches, and displays web pages. |
-| Static checks | `python3 tools/development/check-ios10-gates.py` passes 132 checks with 2 toolchain warnings. `--strict` still fails on those warnings. |
-| Known open issue | Text drawn with iOS system fonts can show wrong glyphs on some pages. |
-| Unverified features | JIT behavior, media playback, networking/TLS details, and Helper extension acceptance. |
+| Static checks | `python3 tools/development/check-ios10-gates.py` passes 160 checks with 2 toolchain warnings. `--strict` still fails on those warnings. |
+| System-font glyph fix | Added to the engine source: CoreText shaping and measurement keep the font descriptor for system-font faces that have no variation dictionary. The new local IPA includes it; it is not yet checked on the iPad. |
+| Toolbar offset backport | Backported upstream 9593607 for fixed/sticky elements, menus, pickers, viewport sizing, anchor jumps, snapping, and scroll restoration being offset by the toolbar. The new local IPA includes it; it is not checked on the iPad. |
+| Unverified features | JIT behavior, media playback/WebGL, networking/TLS details, the Helper extension acceptance, and the new UI/network fixes on the device. |
 
 ## Port features
 
@@ -60,7 +61,30 @@ cd reynard-ios10
 
 `engine/release.txt` pins Firefox `FIREFOX_156_0_RELEASE`. The files under `patches/` are one-file patches for that release. `build-idevice.sh` creates the ignored JIT helper library `browser/Reynard/JIT/RPPairing/libidevice_ffi.a`.
 
-Gecko output is written to `engine/firefox/obj-aarch64-apple-ios/dist/`. On a low-memory WSL host, linking `XUL` with ThinLTO may need more memory than is available; a local no-LTO/native-object link wrapper was used for the tested build and is not part of the repository.
+Gecko output is written to `engine/firefox/obj-aarch64-apple-ios/dist/`.
+
+#### Low-memory WSL XUL link
+
+ThinLTO linking of `XUL` can need more RAM than a small WSL host has. Use the wrapper in `tools/development/wsl/` to link native objects instead:
+
+```bash
+mkdir -p "$HOME/wsl-tools"
+cp tools/development/wsl/clang tools/development/wsl/clang++ "$HOME/wsl-tools/"
+chmod +x "$HOME/wsl-tools/clang" "$HOME/wsl-tools/clang++"
+export PATH="$HOME/wsl-tools:$PATH"
+
+# Run the Gecko build. If XUL is not linked yet, the wrapper saves the link
+# command and asks for the native-object conversion.
+cd engine/firefox
+./mach build -j1
+# Only when the wrapper reports that it captured xul-raw.args:
+cd -
+python3 tools/development/wsl/convert-xul-native.py
+cd engine/firefox && ./mach build -j1
+cd -
+```
+
+The wrapper needs the real clang, `ld64.lld`, and `libclang_rt.ios.a` from the xtool toolchain. Set `WSL_REAL_CLANG`, `LD64_LLD`, `WSL_CLANG_RT`, `WSL_SDK`, `WSL_PLATFORM_VERSION`, and `WSL_XUL_WORK` if your paths differ from the defaults. The wrapper and the converter use the same work directory: `$HOME/.cache/reynard-wsl-xul` by default, or `WSL_XUL_WORK` if set. Export `WSL_XUL_WORK` to use another folder; both scripts read it.
 
 ### 2. Build the app with xtool
 
@@ -76,56 +100,15 @@ cd ..
 
 The app is written to `browser/xtool/Reynard.app`.
 
-### 3. Add the Swift runtime and JIT helper
+### 3. Sign, patch, and package
+
+Run the WSL packaging script. It copies the Swift runtime dylibs into the app, adds the JIT helper, signs with `ldid`, runs the iOS 10 binary and resource steps, and writes `dist/Reynard-Jailbroken.ipa`:
 
 ```bash
-APP="$PWD/browser/xtool/Reynard.app"
-SWIFT_RUNTIME="$HOME/.config/xtool/components/xcode/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/iphoneos"
-
-cp -f "$SWIFT_RUNTIME"/libswift*.dylib "$APP/Frameworks/"
-rm -f "$APP/Frameworks/libswiftXCTest.dylib"
-
-cp -p "$APP/ptrace_jit" "$APP/jb_ptrace_jit"
-chmod 0755 "$APP/jb_ptrace_jit"
+tools/release/package-ios10-wsl.sh
 ```
 
-### 4. Sign, patch, and package
-
-Sign the main app and bundled binaries with `ldid`:
-
-```bash
-BROWSER="$PWD/browser"
-
-ldid -S"$BROWSER/Reynard/JIT/Unsandboxed/ptrace_jit.entitlements" \
-  "$APP/jb_ptrace_jit" "$APP/ptrace_jit"
-ldid -S "$APP/Frameworks/XUL"
-ldid -S "$APP/Frameworks/GeckoView.framework/GeckoView"
-for f in "$APP/Frameworks"/*.dylib; do
-  ldid -S "$f"
-done
-ldid -S "$APP/PlugIns/OpenIn.appex/OpenIn"
-ldid -S"$BROWSER/Helper/Entitlements/Reynard-Helper.private.entitlements" \
-  "$APP/PlugIns/Reynard Helper.appex/Reynard Helper"
-ldid -S"$BROWSER/Reynard/Entitlements/Reynard.private.entitlements" \
-  "$APP/Reynard"
-```
-
-Then run the iOS 10 binary and resource steps, and create the IPA:
-
-```bash
-WORK=/tmp/reynard-ipa-work
-OUT="$PWD/dist/Reynard-Jailbroken.ipa"
-rm -rf "$WORK"
-mkdir -p "$WORK/Payload" "$PWD/dist"
-cp -a "$APP" "$WORK/Payload/Reynard.app"
-
-python3 tools/release/patch-ios10-binaries.py "$WORK/Payload/Reynard.app"
-python3 tools/release/prepare-ios10-resources.py "$WORK/Payload/Reynard.app"
-
-(cd "$WORK" && zip -r -q "$OUT" Payload -x "._*" -x ".DS_Store" -x "__MACOSX/*")
-```
-
-`patch-ios10-binaries.py` rewrites and re-verifies the CodeDirectory signatures after patching. `prepare-ios10-resources.py` removes `Assets.car`, writes loose PNGs, installs the compiled `LaunchScreen.storyboardc`, and sets software WebRender and local WebExtensions in `mobile.js`.
+Use `--app PATH` to point at another `Reynard.app`, `--out FILE` for another IPA path, and `--work DIR` for another staging folder. Set `LDID` or `SWIFT_RUNTIME` if `ldid` is not in `PATH` or the Swift runtime is in another place. `patch-ios10-binaries.py` rewrites and re-verifies the CodeDirectory signatures after patching. `prepare-ios10-resources.py` removes `Assets.car`, writes loose PNGs, installs the compiled `LaunchScreen.storyboardc`, and sets software WebRender and local WebExtensions in `mobile.js`.
 
 ### macOS/Xcode archive route
 
@@ -138,7 +121,7 @@ python3 tools/release/prepare-ios10-resources.py "$WORK/Payload/Reynard.app"
 
 ## Install on the iPad
 
-1. Download `Reynard-Jailbroken.ipa` from [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases), or build it from source below.
+1. Download `Reynard-Jailbroken.ipa` from [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases), or build it from source below. The release asset is the first build; build from current source to include the post-release fixes in this README.
 2. Copy the IPA to the device with Filza, SSH, or `ideviceinstaller`.
 3. Install it with Filza or your jailbreak installer. AppSync Unified must allow the signed package.
 4. Launch the app. If launch fails, collect the crash report from `/var/mobile/Library/Logs/CrashReporter/` and the syslog before changing the package.
@@ -149,6 +132,17 @@ The package uses bundle ID `reynard.bemly.moe` and is signed with entitlements f
 - `browser/Helper/Entitlements/Reynard-Helper.private.entitlements`
 - `browser/Reynard/JIT/Unsandboxed/ptrace_jit.entitlements`
 
+## Capture device logs
+
+Use the log helper to save the iPad syslog and crash reports for a bug report:
+
+```bash
+# Put libimobiledevice tools in PATH, or point LIBIDEVICE_BIN at the folder.
+tools/device/capture-ios10-logs.sh --out logs --duration 60 --match Reynard
+```
+
+The script saves `device-info-*.txt`, copies crash reports (without deleting them from the device) to `logs/crash/`, and writes `logs/syslog-*.log`. Use `--udid UDID` to choose one device. On Windows Git Bash, set `LIBIDEVICE_BIN` to the folder that contains `idevicesyslog.exe`, `idevicecrashreport.exe`, and `ideviceinfo.exe`.
+
 ## Verification
 
 ```bash
@@ -156,7 +150,7 @@ python3 tools/development/check-ios10-gates.py
 python3 tools/development/check-ios10-gates.py --strict
 ```
 
-The normal run passes 132 static checks and reports 2 toolchain warnings. `--strict` treats the warnings as failures. They come from building with xtool's newer Swift compiler and Xcode 27.3 SDK while targeting iOS 10, which Apple does not support.
+The normal run passes 160 static checks and reports 2 toolchain warnings. `--strict` treats the warnings as failures. They come from building with xtool's newer Swift compiler and Xcode 27.3 SDK while targeting iOS 10, which Apple does not support.
 
 For technical build and device notes, see `docs/IOS10_GATES.md` and `docs/IOS10_ENGINE_AUDIT.md`.
 
@@ -169,6 +163,8 @@ engine/firefox/           Mozilla Firefox 156 submodule (Gecko source)
 engine/release.txt        Pinned Gecko release tag
 patches/                  One-file Gecko patches for this port (MPL-2.0)
 tools/development/        Gecko update, patch, build, static-check, and helper scripts
+tools/development/wsl/    Low-memory WSL compiler wrapper and native XUL link converter
+tools/device/             iPad log and crash-report capture helper
 tools/release/            iOS 10 binary patcher, resource preparation, and IPA scripts
 support/idevice/          Pairing and JIT helper submodule dependency
 docs/                     iOS 10 gate list and engine compatibility audit

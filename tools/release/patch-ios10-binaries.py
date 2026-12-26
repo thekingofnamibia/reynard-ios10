@@ -555,8 +555,8 @@ def vaddr_to_offset(
     raise PatchError(f"{path}: address {vaddr:#x} is not backed by a file segment")
 
 
-def find_mozglue_mutex_branch(path: Path) -> tuple[int, int]:
-    """Return the file offset and instruction after the setpolicy_np call."""
+def find_mozglue_mutex_branch(path: Path) -> tuple[int, int, int]:
+    """Return the file offset, instruction and address of the setpolicy_np check."""
     blob = path.read_bytes()
     parsed = read_macho(path)
     if parsed is None:
@@ -596,8 +596,18 @@ def find_mozglue_mutex_branch(path: Path) -> tuple[int, int]:
         insn = struct.unpack_from("<I", blob, vaddr_to_offset(path, segments, addr))[0]
         if arm64_bl_target(insn, addr) != setpolicy_stub:
             continue
-        branch_offset = vaddr_to_offset(path, segments, addr + 4)
-        return branch_offset, struct.unpack_from("<I", blob, branch_offset)[0]
+        # Clang may schedule a move or store between the call and the branch.
+        for step in range(1, 8):
+            branch_addr = addr + step * 4
+            branch_offset = vaddr_to_offset(path, segments, branch_addr)
+            branch_insn = struct.unpack_from("<I", blob, branch_offset)[0]
+            if branch_insn == ARM64_NOP:
+                return branch_offset, branch_insn, branch_addr
+            if (branch_insn & 0xFC000000) == 0x14000000:
+                return branch_offset, branch_insn, branch_addr
+            if (branch_insn & 0x7F00001F) in (0x34000000, 0x35000000):
+                return branch_offset, branch_insn, branch_addr
+        raise PatchError(f"{path}: unexpected code after the setpolicy_np call in MutexImpl")
     raise PatchError(f"{path}: could not find the setpolicy_np call in MutexImpl")
 
 
@@ -1775,16 +1785,28 @@ def verify_xul_skia_variation_axes(path: Path) -> None:
 def patch_mozglue_mutex(
     path: Path, changed_offsets: set[int]
 ) -> list[str]:
-    branch_offset, branch_insn = find_mozglue_mutex_branch(path)
-    if branch_insn == ARM64_NOP:
+    branch_offset, branch_insn, branch_addr = find_mozglue_mutex_branch(path)
+    if branch_insn == ARM64_NOP or (branch_insn & 0xFC000000) == 0x14000000:
         return []
-    if (branch_insn & 0xFF00001F) != 0x35000000:
+    if (branch_insn & 0x7F00001F) not in (0x34000000, 0x35000000):
         raise PatchError(
             f"{path}: unexpected instruction after setpolicy_np call: {branch_insn:#010x}"
         )
+    if (branch_insn & 0x01000000) == 0:
+        # Newer code uses CBZ to skip the error block and a fall-through B to
+        # enter it. Turn the CBZ into a direct branch to the success block.
+        immediate = (branch_insn >> 5) & 0x7FFFF
+        if immediate & 0x40000:
+            immediate -= 0x80000
+        target = branch_addr + immediate * 4
+        patched = encode_arm64_b(branch_addr, target)
+    else:
+        # Older code uses CBNZ to jump to the error block. A NOP ignores the
+        # failure and falls through to the success path.
+        patched = ARM64_NOP
     with path.open("r+b") as fh:
         fh.seek(branch_offset)
-        fh.write(struct.pack("<I", ARM64_NOP))
+        fh.write(struct.pack("<I", patched))
     for index in range(branch_offset, branch_offset + 4):
         changed_offsets.add(index)
     return [
@@ -1958,8 +1980,8 @@ def verify_app_bundle(app_dir: Path) -> None:
                     f"{path}: CoreMedia is not a re-export of libswiftCoreMedia"
                 )
         if path.name == MOZGLUE:
-            _branch_offset, branch_insn = find_mozglue_mutex_branch(path)
-            if branch_insn != ARM64_NOP:
+            _branch_offset, branch_insn, _branch_addr = find_mozglue_mutex_branch(path)
+            if branch_insn != ARM64_NOP and (branch_insn & 0xFC000000) != 0x14000000:
                 raise PatchError(
                     f"{path}: MutexImpl still aborts when setpolicy_np fails"
                 )

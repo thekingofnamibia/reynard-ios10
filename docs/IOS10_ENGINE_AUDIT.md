@@ -4,6 +4,10 @@ Status: original read-only source audit. **Build update (2026-12-25):** Gecko 15
 
 > **Resolution update (2026-12-25):** Source-level fixes for C1-C5, H1, H2, M1, the Network.framework fallback, and the `JITFailure` app UI are included. The Gecko patch for M1 was also corrected to cast the delegate as `(id)self` inside the runtime guard. Gecko compiled and linked with these patches. H3/H4 and L1-L3 still need install and device validation. The line numbers below are audit-time references; see `docs/IOS10_GATES.md` and `README.md` for the current gate list and build status.
 
+## Update (2026-12-26): toolbar offset backport (upstream 9593607)
+
+The repository now backports upstream Reynard commit `9593607` ("More fixes for fixed/sticky elements, menus, pickers, viewport sizing, anchor jumps, snapping and scroll restoration being offset by the toolbar"). This changes 23 patch files in the engine tree, adds `patches/layout/painting/nsCSSRendering.cpp.patch`, removes the obsolete `patches/gfx/layers/apz/src/ExpectedGeckoMetrics.cpp.patch`, and updates the Swift files `GeckoSession.swift`, `ContentView.swift`, and `ToolbarController.swift` to the new engine interface. The new engine build and local IPA contain this change. Device testing is still pending.
+
 ## Post-build device finding: hardware WebRender on iOS 10 (2026-12-25)
 
 The live syslog after the resource fix shows the browser home screen loading,
@@ -145,6 +149,8 @@ The new IPA is 157,322,469 bytes (3,316 entries, SHA-256
 container (`7D4F68D7-5876-4670-AB46-DA86A9EABB10/Reynard.app`) and
 `/var/mobile/Media/Downloads/Reynard-Jailbroken.ipa` were updated over AFC, and
 the read-back hashes matched. The next device launch is not yet tested.
+
+Post-release follow-up (2026-12-26): additional iOS 10 fixes were added after the v0.1.0-ios10 release. `CreateCTFontFromCGFontWithVariations` now keeps the supplied CoreText descriptor for installed faces that have no variation dictionary, so iOS system-font text shapes and measures with the same face that WebRender draws. The HTTP User-Agent fallback derives the iOS major version from `kern.osrelease` instead of a hard-coded 18.0. Proxy detection also checks HTTPS and SOCKS proxies. The Helper extension guards missing Objective-C methods and `NSExtensionMain`, the JIT helper resolves persona symbols at run time, and `ptrace_jit` checks its PID argument. Device validation is still pending for these changes.
 
 Scope reviewed: `patches/**`, engine-facing app/bridging code (`browser/Reynard/JIT`, `browser/Reynard/Bridging`, `browser/Reynard/Shared`), and related metadata. `patches/netwerk/system/ios/*` was handled by a separate workstream and is summarized in the Network section; it is no longer work in progress.
 

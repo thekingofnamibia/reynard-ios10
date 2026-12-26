@@ -721,6 +721,111 @@ def swift_files() -> list[Path]:
     return sorted((ROOT / "browser").rglob("*.swift"))
 
 
+
+def check_followup_fixes() -> None:
+    """Check the post-release font, Helper, networking, JIT and toolbar fixes."""
+    global passed
+    font_patch = "patches/gfx/2d/ScaledFontMac.cpp.patch"
+    check_patch_structure(font_patch)
+    require(
+        font_patch,
+        "ctFont = CTFontCreateWithGraphicsFont(aCGFont, aSize, nullptr, aFontDesc);",
+        "iOS system-font descriptor preserved when no variation dictionary exists",
+    )
+    http_patch = "patches/netwerk/protocol/http/nsHttpHandler.cpp.patch"
+    require(http_patch, "kern.osrelease", "iOS 10 User-Agent version fallback")
+    forbid(http_patch, 'iosVersion.AssignLiteral("18_0");', "hard-coded iOS 18 User-Agent")
+    network_patch = "patches/netwerk/system/ios/nsIOSNetworkLinkService.mm.patch"
+    require(network_patch, 'CFSTR("HTTPSEnable")', "HTTPS proxy detection")
+    require(network_patch, 'CFSTR("SOCKSEnable")', "SOCKS proxy detection")
+    require("browser/Helper/main.m", "if (!origNSExtensionMain)", "Helper NSExtensionMain guard")
+    require("browser/Helper/main.m", "if (decoderClass && validateSelector)", "Helper method guard")
+    require(
+        "browser/Reynard/Shared/Utils.m",
+        'dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_np")',
+        "persona symbol run-time lookup",
+    )
+    require("browser/Reynard/JIT/Unsandboxed/ptrace_jit.c", "if (argc < 2)", "ptrace helper argument guard")
+    require(
+        "browser/Reynard/Client/Interface/ContentView/WebContent/FilePicker/FilePickerDelegateCallbacks.swift",
+        "didPickDocumentAt url: URL",
+        "iOS 10 document picker callback",
+    )
+    require(
+        "browser/Reynard/Client/Interface/ContentView/WebContent/DateTimePicker/DateTimePicker.swift",
+        "popoverPresentationControllerDidDismissPopover",
+        "iOS 10 popover dismissal callback",
+    )
+    require("tools/release/package-ios10-wsl.sh", "patch-ios10-binaries.py", "WSL packaging script")
+    require("tools/development/wsl/convert-xul-native.py", "xul-native.args", "WSL native XUL link converter")
+    require("tools/device/capture-ios10-logs.sh", "idevicesyslog", "device log capture helper")
+    # Dynamic-toolbar backport from upstream Reynard 9593607: keeps the
+    # layout viewport below the fixed toolbar so cookie prompts and controls
+    # stay tappable in the visible page area.
+    ns_window_toolbar = "patches/widget/uikit/nsWindow.mm.patch"
+    require(
+        ns_window_toolbar,
+        "UpdateDynamicToolbarHeights(ScreenIntCoord aMaxHeight,",
+        "dynamic toolbar minimum-height update method",
+    )
+    require(
+        ns_window_toolbar,
+        "minHeight:(CGFloat)minHeight",
+        "dynamic toolbar minimum-height Objective-C setter",
+    )
+    require(
+        ns_window_toolbar,
+        "std::max(aTopInset + aTopOffset, minimumTopMargin), offset, aTopInset,",
+        "fixed-layer bottom margin uses the toolbar offset",
+    )
+    ns_pres_context = "patches/layout/base/nsPresContext.cpp.patch"
+    require(
+        ns_pres_context,
+        "mDynamicToolbarMinHeight",
+        "dynamic toolbar minimum-height state",
+    )
+    require(
+        ns_pres_context,
+        "presShell->UsesMobileViewportSizing()",
+        "iPad layout-viewport update branch in toolbar height changes",
+    )
+    require(
+        "patches/layout/base/nsPresContext.h.patch",
+        "GetHiddenDynamicToolbarHeightForFixedPosInAppUnits",
+        "hidden dynamic toolbar height API for fixed positions",
+    )
+    require(
+        "patches/layout/base/PresShell.cpp.patch",
+        "GetHiddenDynamicToolbarHeightForFixedPosInAppUnits",
+        "fixed-position layout uses the hidden dynamic toolbar height",
+    )
+    css_rendering = "patches/layout/painting/nsCSSRendering.cpp.patch"
+    check_patch_structure(css_rendering)
+    require(
+        css_rendering,
+        "ExpandHeightForDynamicToolbar",
+        "background image area expansion for the dynamic toolbar",
+    )
+    require(
+        "browser/GeckoView/Session/GeckoSession.swift",
+        "setDynamicToolbarMaxHeight(_ height: CGFloat, minHeight: CGFloat)",
+        "GeckoSession dynamic toolbar minimum-height API",
+    )
+    require(
+        "browser/Reynard/Client/Interface/ContentView/ContentView.swift",
+        "viewportFrame.minY + viewportFrame.height * metrics.bottomRatio",
+        "focused input bottom uses the viewport-relative position",
+    )
+    require(
+        "browser/Reynard/Client/Interface/Chrome/Toolbar/ToolbarController.swift",
+        "minHeight:",
+        "toolbar controller passes the minimum toolbar height",
+    )
+    if not (ROOT / "patches/gfx/layers/apz/src/ExpectedGeckoMetrics.cpp.patch").exists():
+        passed += 1
+    else:
+        fail("obsolete ExpectedGeckoMetrics.cpp.patch is still present")
+
 def check_ui_and_toolchain() -> None:
     compat = "browser/Reynard/Client/Extensions/UICompat.swift"
     for symbol in [
@@ -858,6 +963,7 @@ def main() -> int:
     check_build_settings()
     check_engine_patches()
     check_release_packaging()
+    check_followup_fixes()
     check_ui_and_toolchain()
 
     if args.strict and warnings:

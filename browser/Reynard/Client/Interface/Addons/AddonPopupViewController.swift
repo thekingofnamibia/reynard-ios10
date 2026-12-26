@@ -309,6 +309,11 @@ final class AddonPopupViewController: UIViewController, ContentDelegate, Navigat
         notifyDismissalIfNeeded()
     }
 
+    // iOS 10 calls the legacy popover dismissal callback.
+    func popoverPresentationControllerDidDismissPopover(_ popoverPresentationController: UIPopoverPresentationController) {
+        notifyDismissalIfNeeded()
+    }
+
     func onLoadRequest(session: GeckoSession, request: LoadRequest, completion: @escaping (AllowOrDeny) -> Void) {
         guard request.target != .current else {
             completion(.allow)

@@ -76,6 +76,12 @@ final class DateTimePicker: NSObject, UIPopoverPresentationControllerDelegate {
         finish(controller.map { formatDate($0.selectedDate) })
     }
 
+    // iOS 10 calls the legacy popover dismissal callback.
+    func popoverPresentationControllerDidDismissPopover(_ popoverPresentationController: UIPopoverPresentationController) {
+        let controller = popoverPresentationController.presentedViewController as? DateTimePickerViewController
+        finish(controller.map { formatDate($0.selectedDate) })
+    }
+
     // MARK: - Completion
 
     private func finish(_ result: String?) {

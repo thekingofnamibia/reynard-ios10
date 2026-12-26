@@ -16,6 +16,7 @@
 #include <sys/types.h>
 #import <spawn.h>
 #import <sys/wait.h>
+#import <dlfcn.h>
 
 #define MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT 6
 #define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
@@ -24,9 +25,9 @@ CFTypeRef SecTaskCopyValueForEntitlement(void *task, NSString *entitlement, CFEr
 void *SecTaskCreateFromSelf(CFAllocatorRef allocator);
 int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
 
-extern int posix_spawnattr_set_persona_np(const posix_spawnattr_t * __restrict attr, uid_t persona, uint32_t flags);
-extern int posix_spawnattr_set_persona_uid_np(const posix_spawnattr_t * __restrict attr, uid_t uid);
-extern int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t * __restrict attr, uid_t gid);
+typedef int (*posix_spawnattr_set_persona_np_fn)(const posix_spawnattr_t * __restrict attr, uid_t persona, uint32_t flags);
+typedef int (*posix_spawnattr_set_persona_uid_np_fn)(const posix_spawnattr_t * __restrict attr, uid_t uid);
+typedef int (*posix_spawnattr_set_persona_gid_np_fn)(const posix_spawnattr_t * __restrict attr, uid_t gid);
 
 BOOL getEntitlementValue(NSString *key) {
     void *secTask = SecTaskCreateFromSelf(NULL);
@@ -65,9 +66,19 @@ int spawnRoot(NSString *path, NSArray<NSString *> *args) {
     
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    posix_spawnattr_set_persona_np(&attributes, 99, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
-    posix_spawnattr_set_persona_uid_np(&attributes, 0);
-    posix_spawnattr_set_persona_gid_np(&attributes, 0);
+    // These persona symbols are not on every older iOS release. Resolve them at
+    // run time so an absent symbol is a normal spawn failure, not a dyld abort.
+    posix_spawnattr_set_persona_np_fn setPersona =
+        (posix_spawnattr_set_persona_np_fn)dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_np");
+    posix_spawnattr_set_persona_uid_np_fn setPersonaUID =
+        (posix_spawnattr_set_persona_uid_np_fn)dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_uid_np");
+    posix_spawnattr_set_persona_gid_np_fn setPersonaGID =
+        (posix_spawnattr_set_persona_gid_np_fn)dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_gid_np");
+    if (setPersona && setPersonaUID && setPersonaGID) {
+        setPersona(&attributes, 99, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
+        setPersonaUID(&attributes, 0);
+        setPersonaGID(&attributes, 0);
+    }
     
     pid_t taskPID = 0;
     int spawnError = posix_spawn(&taskPID, path.fileSystemRepresentation, NULL, &attributes, argv, NULL);

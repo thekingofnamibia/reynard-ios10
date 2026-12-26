@@ -28,7 +28,10 @@ int isBeingDebugged(pid_t pid) {
 }
 
 int main(int argc, char *argv[]) {
-    (void)argc;
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <pid>\n", argv[0]);
+        return 1;
+    }
 
     if (getuid() != 0) {
         fprintf(stderr, "This helper must be run as root.\n");

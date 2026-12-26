@@ -2,7 +2,20 @@ diff --git a/gfx/2d/ScaledFontMac.cpp b/gfx/2d/ScaledFontMac.cpp
 index 1e440d7352fe..a85ffb67fd56 100644
 --- a/gfx/2d/ScaledFontMac.cpp
 +++ b/gfx/2d/ScaledFontMac.cpp
-@@ -783,9 +783,58 @@ cairo_font_face_t* ScaledFontMac::CreateCairoFontFace(
+@@ -122,6 +122,11 @@ CTFontRef CreateCTFontFromCGFontWithVariations(CGFontRef aCGFont, CGFloat aSize,
+       ctFont = CTFontCreateWithGraphicsFont(aCGFont, aSize, nullptr, varDesc);
+     } else {
+-      ctFont = CTFontCreateWithGraphicsFont(aCGFont, aSize, nullptr, nullptr);
++      // Some iOS 10 system-font faces have no variation dictionary, but they
++      // still need the supplied descriptor (for example the Apple system-font
++      // face traits). Without it, CoreText shaping and measurement use a
++      // different face than WebRender draws, which maps glyph IDs to the
++      // wrong characters.
++      ctFont = CTFontCreateWithGraphicsFont(aCGFont, aSize, nullptr, aFontDesc);
+     }
+   } else {
+     ctFont = CTFontCreateWithGraphicsFont(aCGFont, aSize, nullptr, nullptr);
+@@ -783,9 +788,58 @@ cairo_font_face_t* ScaledFontMac::CreateCairoFontFace(
    return cairo_quartz_font_face_create_for_cgfont(mFont);
  }
  
@@ -63,7 +76,7 @@ index 1e440d7352fe..a85ffb67fd56 100644
      gfxWarning() << "Mac font descriptor is truncated.";
      return nullptr;
    }
-@@ -795,8 +844,14 @@ already_AddRefed<UnscaledFont> UnscaledFontMac::CreateFromFontDescriptor(
+@@ -795,8 +849,14 @@ already_AddRefed<UnscaledFont> UnscaledFontMac::CreateFromFontDescriptor(
    if (!name) {
      return nullptr;
    }
@@ -79,7 +92,7 @@ index 1e440d7352fe..a85ffb67fd56 100644
      return nullptr;
    }
  
-@@ -806,20 +861,40 @@ already_AddRefed<UnscaledFont> UnscaledFontMac::CreateFromFontDescriptor(
+@@ -806,20 +866,40 @@ already_AddRefed<UnscaledFont> UnscaledFontMac::CreateFromFontDescriptor(
      AutoRelease<CFStringRef> path(CFStringCreateWithBytes(
          kCFAllocatorDefault, (const UInt8*)aData + aIndex, aDataLength - aIndex,
          kCFStringEncodingUTF8, false));

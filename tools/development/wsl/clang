@@ -1,0 +1,167 @@
+#!/bin/bash
+# Clang wrapper for the low-memory WSL Gecko build.
+#
+# Problem: the normal XUL link uses ThinLTO and needs more RAM than a small WSL
+# host has. This wrapper captures the XUL link command, replaces it with the
+# native-object link arguments written by convert-xul-native.py, and adds the
+# iOS compiler runtime and platform_version flags when the link command lacks
+# them. Normal compile commands pass through unchanged.
+#
+# Install for a Gecko build:
+#   mkdir -p "$HOME/wsl-tools"
+#   cp tools/development/wsl/clang "$HOME/wsl-tools/clang"
+#   cp tools/development/wsl/clang++ "$HOME/wsl-tools/clang++"
+#   chmod +x "$HOME/wsl-tools/clang" "$HOME/wsl-tools/clang++"
+#   export PATH="$HOME/wsl-tools:$PATH"
+#
+# Environment:
+#   WSL_REAL_CLANG  real clang (default: clang in PATH)
+#   LD64_LLD        ld64.lld (default: xtool's toolset ld64.lld)
+#   WSL_CLANG_RT    libclang_rt.ios.a (default: xtool's Xcode runtime)
+#   WSL_SDK         iPhoneOS SDK path (default: newest under xtool's SDKs)
+#   WSL_PLATFORM_VERSION  SDK version for -platform_version (default: from SDK name)
+#   WSL_XUL_WORK    capture and converted-links directory
+#                   (default: $HOME/.cache/reynard-wsl-xul)
+
+set -u
+
+WORK="${WSL_XUL_WORK:-$HOME/.cache/reynard-wsl-xul}"
+REAL_CLANG="${WSL_REAL_CLANG:-}"
+LD64_LLD="${LD64_LLD:-$HOME/.config/xtool/darwin.xtoolsdk/toolset/bin/ld64.lld}"
+
+if [ ! -x "$REAL_CLANG" ]; then
+	REAL_CLANG="$(command -v clang || true)"
+fi
+if [ -z "$REAL_CLANG" ] || [ ! -x "$REAL_CLANG" ]; then
+	echo "wsl/clang: real clang not found. Set WSL_REAL_CLANG." >&2
+	exit 1
+fi
+
+CRT="${WSL_CLANG_RT:-}"
+if [ -z "$CRT" ]; then
+	CRT="$(ls "$HOME"/.config/xtool/darwin.xtoolsdk/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/*/lib/darwin/libclang_rt.ios.a 2>/dev/null | head -n 1 || true)"
+fi
+
+SDK="${WSL_SDK:-}"
+if [ -z "$SDK" ]; then
+	SDK="$(ls -d "$HOME"/.config/xtool/darwin.xtoolsdk/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS*.sdk 2>/dev/null | sort -V | tail -n 1 || true)"
+fi
+PLATFORM_VERSION="${WSL_PLATFORM_VERSION:-}"
+if [ -z "$PLATFORM_VERSION" ] && [ -n "$SDK" ]; then
+	_base="${SDK##*/}"
+	PLATFORM_VERSION="${_base#iPhoneOS}"
+	PLATFORM_VERSION="${PLATFORM_VERSION%.sdk}"
+fi
+if [ -z "$PLATFORM_VERSION" ]; then
+	PLATFORM_VERSION="27.3"
+fi
+PLATFORM_FLAG="-Wl,-platform_version,ios,10.0,$PLATFORM_VERSION"
+
+base="$(basename -- "$0")"
+args_extra=()
+if [ "$base" = "clang++" ] || [ "${WSL_IS_CXX:-0}" = 1 ]; then
+	if [ -x "${REAL_CLANG}++" ]; then
+		comp="${REAL_CLANG}++"
+	else
+		comp="$REAL_CLANG"
+		args_extra=("--driver-mode=g++")
+	fi
+else
+	comp="$REAL_CLANG"
+fi
+
+args=()
+link=1
+has_crt=0
+has_platform=0
+for a in "$@"; do
+	case "$a" in
+		-fuse-ld=*) continue ;;
+		*libclang_rt.ios.a*) has_crt=1; args+=("$a") ;;
+		*platform_version*) has_platform=1; args+=("$a") ;;
+		-c|-S|-E|-M|-MM|-###|-v|--version|-dumpmachine|-dumpversion|-print-*) link=0; args+=("$a") ;;
+		*) args+=("$a") ;;
+	esac
+done
+
+if [ "$link" = 0 ]; then
+	exec "$comp" "${args_extra[@]}" "${args[@]}"
+fi
+
+# Host tools (nsinstall_real, buildid, and similar) use the Linux linker. Pass
+# them through unchanged. Only Darwin/iOS links need the iOS linker flags.
+ios_link=0
+want_target=0
+for a in "${args[@]}"; do
+	if [ "$want_target" = 1 ]; then
+		want_target=0
+		case "$a" in
+			arm64-apple-ios*|aarch64-apple-ios*) ios_link=1 ;;
+		esac
+	fi
+	case "$a" in
+		-target) want_target=1 ;;
+		--target=*apple-ios*|-target=*apple-ios*|-mios-version-min*|-miphoneos-version-min*) ios_link=1 ;;
+	esac
+done
+if [ "$ios_link" = 0 ]; then
+	hargs=()
+	for a in "${args[@]}"; do
+		case "$a" in
+			--ld-path=*|*libclang_rt.ios.a*|*platform_version*) continue ;;
+		esac
+		hargs+=("$a")
+	done
+	exec "$comp" "${args_extra[@]}" "${hargs[@]}"
+fi
+
+is_xul=0
+prev=""
+for a in "${args[@]}"; do
+	if [ "$prev" = "-o" ]; then
+		case "$a" in
+			*dist/bin/XUL) is_xul=1 ;;
+		esac
+		prev=""
+	else
+		prev="$a"
+	fi
+done
+
+if [ "$is_xul" = 1 ]; then
+	if [ "${XUL_LINK_SKIP:-0}" = 1 ]; then
+		echo "wsl/clang: skipped XUL link because XUL_LINK_SKIP=1" >&2
+		exit 1
+	fi
+	mkdir -p "$WORK"
+	if [ -f "$WORK/xul-native.args" ]; then
+		mapfile -t args < "$WORK/xul-native.args"
+	else
+		printf '%s\n' "${args[@]}" > "$WORK/xul-raw.args"
+		echo "wsl/clang: captured the XUL link command to $WORK/xul-raw.args" >&2
+		echo "wsl/clang: run 'python3 tools/development/wsl/convert-xul-native.py' and build again." >&2
+		exit 1
+	fi
+fi
+
+lto=0
+for a in "${args[@]}"; do
+	case "$a" in
+		-flto*) lto=1 ;;
+	esac
+done
+if [ "$lto" = 1 ]; then
+	args+=("-Wl,--threads=2" "-Wl,--thinlto-jobs=2" "-Wl,--lto-O0" "-Wl,--lto-CGO0" "-Wl,-S" "-Wl,-no_deduplicate")
+else
+	args+=("-Wl,--threads=4" "-Wl,-S" "-Wl,-no_deduplicate")
+fi
+
+if [ "$has_platform" = 0 ] && [ "$has_crt" = 0 ] && [ -n "$CRT" ]; then
+	exec "$comp" "${args_extra[@]}" "${args[@]}" "--ld-path=$LD64_LLD" "$PLATFORM_FLAG" "$CRT"
+elif [ "$has_platform" = 0 ]; then
+	exec "$comp" "${args_extra[@]}" "${args[@]}" "--ld-path=$LD64_LLD" "$PLATFORM_FLAG"
+elif [ "$has_crt" = 0 ] && [ -n "$CRT" ]; then
+	exec "$comp" "${args_extra[@]}" "${args[@]}" "--ld-path=$LD64_LLD" "$CRT"
+else
+	exec "$comp" "${args_extra[@]}" "${args[@]}" "--ld-path=$LD64_LLD"
+fi

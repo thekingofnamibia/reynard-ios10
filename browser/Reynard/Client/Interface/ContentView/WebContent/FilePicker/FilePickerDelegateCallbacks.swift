@@ -17,6 +17,15 @@ extension FilePicker: UIDocumentPickerDelegate {
         }
     }
 
+    // iOS 10 calls the single-URL delegate method instead of didPickDocumentsAt.
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentAt url: URL) {
+        dismissPicker(controller) { picker in
+            picker.prepareDocumentResult(from: [url]) { result in
+                picker.finish(with: result?.promptResult)
+            }
+        }
+    }
+
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         dismissPicker(controller) { picker in
             picker.finish(with: nil)

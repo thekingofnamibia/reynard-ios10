@@ -248,4 +248,9 @@ extension SettingsViewController: UIDocumentPickerDelegate {
         
         jitSection.savePairingFile(from: url)
     }
+
+    // iOS 10 calls the single-URL delegate method instead of didPickDocumentsAt.
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentAt url: URL) {
+        jitSection.savePairingFile(from: url)
+    }
 }

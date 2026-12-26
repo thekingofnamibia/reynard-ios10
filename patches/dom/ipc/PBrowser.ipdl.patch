@@ -1,10 +1,11 @@
 diff --git a/dom/ipc/PBrowser.ipdl b/dom/ipc/PBrowser.ipdl
-index 202bcbdde0e3..93110dfca1fd 100644
+index 202bcbdde0e3..8720c143cbc6 100644
 --- a/dom/ipc/PBrowser.ipdl
 +++ b/dom/ipc/PBrowser.ipdl
 @@ -41,6 +41,7 @@ include "mozilla/ipc/TransportSecurityInfoUtils.h";
  include "mozilla/ipc/URIUtils.h";
- 
+-
++
  using struct nsID from "nsID.h";
 +using nscolor from "nsColor.h";
  using mozilla::contentanalysis::StringHashSet from "mozilla/contentanalysis/ContentAnalysisIPCTypes.h";
@@ -15,6 +16,19 @@ index 202bcbdde0e3..93110dfca1fd 100644
                      float resolutionX, float resolutionY,
                      uint32_t hotspotX, uint32_t hotspotY, bool force);
 +    async UpdateBackgroundColor(nscolor color);
- 
+-
++
      /**
       * Used to set the current text of the status tooltip.
+@@ -693,6 +695,7 @@ child:
+-
++
+     async UpdateRemoteStyle(StyleImageRendering aImageRendering);
+-
++
+-    async DynamicToolbarMaxHeightChanged(ScreenIntCoord height);
++    async DynamicToolbarMaxHeightChanged(ScreenIntCoord height,
++                                         ScreenIntCoord minHeight);
+-
++
+     async DynamicToolbarOffsetChanged(ScreenIntCoord offset);

@@ -37,7 +37,7 @@ index c45cb9f04196..77d69bd15bfc 100644
  // We're using RequestOverride because this can get called when these are
  // set by Fetch from the old request. We need to pass a function pointer to
  // let GetDictionaryFor suspend the channel before starting the async
-@@ -1167,9 +1188,21 @@ void nsHttpHandler::InitUserAgentComponents() {
+@@ -1167,9 +1188,42 @@ void nsHttpHandler::InitUserAgentComponents() {
  #endif  // ANDROID
  
  #if defined(XP_IOS)
@@ -51,10 +51,31 @@ index c45cb9f04196..77d69bd15bfc 100644
 +  size_t osVersionLen = sizeof(osVersionBuf);
 +  if (sysctlbyname("kern.osproductversion", osVersionBuf, &osVersionLen,
 +                   nullptr, 0) == 0) {
++    osVersionBuf[sizeof(osVersionBuf) - 1] = '\0';
 +    iosVersion.Assign(osVersionBuf);
 +    iosVersion.ReplaceChar('.', '_');
 +  } else {
-+    iosVersion.AssignLiteral("18_0");
++    // iOS 10 lacks kern.osproductversion. Derive the iOS major version from
++    // the Darwin release (Darwin 16 = iOS 10, 17 = iOS 11, and so on).
++    char releaseBuf[128];
++    size_t releaseLen = sizeof(releaseBuf);
++    int iosMajor = 0;
++    if (sysctlbyname("kern.osrelease", releaseBuf, &releaseLen, nullptr, 0) == 0) {
++      releaseBuf[sizeof(releaseBuf) - 1] = '\0';
++      int darwinMajor = 0;
++      for (const char* p = releaseBuf; *p >= '0' && *p <= '9'; ++p) {
++        darwinMajor = darwinMajor * 10 + (*p - '0');
++      }
++      if (darwinMajor >= 16) {
++        iosMajor = darwinMajor - 6;
++      }
++    }
++    if (iosMajor > 0) {
++      iosVersion.AppendInt(iosMajor);
++      iosVersion.AppendLiteral("_0");
++    } else {
++      iosVersion.AssignLiteral("10_0");
++    }
 +  }
 +  mCompatDevice.AssignLiteral("CPU iPhone OS ");
 +  mCompatDevice.Append(iosVersion);

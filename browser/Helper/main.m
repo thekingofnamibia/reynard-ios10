@@ -18,14 +18,24 @@ __attribute__((used, visibility("default"))) int NSExtensionMain(int argc,
                                                                  char *argv[]) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wundeclared-selector"
-  method_setImplementation(
-      class_getInstanceMethod(NSClassFromString(@"NSXPCDecoder"), @selector
-                              (_validateAllowedClass:
-                                              forKey:allowingInvocations:)),
-      (IMP)hook_do_nothing);
+  Class decoderClass = NSClassFromString(@"NSXPCDecoder");
+  SEL validateSelector = @selector
+      (_validateAllowedClass:
+                      forKey:allowingInvocations:);
+  if (decoderClass && validateSelector) {
+    Method validateMethod =
+        class_getInstanceMethod(decoderClass, validateSelector);
+    if (validateMethod) {
+      method_setImplementation(validateMethod, (IMP)hook_do_nothing);
+    }
+  }
 #pragma clang diagnostic pop
 
   int (*origNSExtensionMain)(int, char **) =
       (int (*)(int, char **))dlsym(RTLD_NEXT, "NSExtensionMain");
+  if (!origNSExtensionMain) {
+    os_log_error(OS_LOG_DEFAULT, "NSExtensionMain symbol not found");
+    return 1;
+  }
   return origNSExtensionMain(argc, argv);
 }

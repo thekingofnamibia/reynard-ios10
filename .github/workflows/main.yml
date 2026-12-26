@@ -44,6 +44,26 @@ jobs:
       - name: Run iOS 10 gate checker
         run: python3 tools/development/check-ios10-gates.py
 
+      - name: Check helper scripts
+        run: |
+          bash -n tools/release/package-ios10-wsl.sh
+          bash -n tools/device/capture-ios10-logs.sh
+          bash -n tools/development/wsl/clang
+          bash -n tools/development/wsl/clang++
+          python3 -m py_compile tools/development/wsl/convert-xul-native.py
+          python3 - <<'PY'
+          from pathlib import Path
+          for path in [
+              "tools/development/wsl/clang",
+              "tools/development/wsl/clang++",
+              "tools/development/wsl/convert-xul-native.py",
+              "tools/release/package-ios10-wsl.sh",
+              "tools/device/capture-ios10-logs.sh",
+          ]:
+              if b"\r" in Path(path).read_bytes():
+                  raise SystemExit(f"CRLF line endings in {path}")
+          PY
+
       - name: Validate JSON resources
         run: |
           python3 - <<'PY'

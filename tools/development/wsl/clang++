@@ -1,0 +1,4 @@
+#!/bin/bash
+# clang++ entry point for the WSL Gecko build wrapper. See wsl/clang.
+export WSL_IS_CXX=1
+exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/clang" "$@"

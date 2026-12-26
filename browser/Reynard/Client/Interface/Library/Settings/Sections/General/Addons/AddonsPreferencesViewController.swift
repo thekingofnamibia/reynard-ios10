@@ -650,4 +650,9 @@ extension AddonsPreferencesViewController: UIDocumentPickerDelegate {
         
         installAddonPackage(from: url)
     }
+
+    // iOS 10 calls the single-URL delegate method instead of didPickDocumentsAt.
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentAt url: URL) {
+        installAddonPackage(from: url)
+    }
 }

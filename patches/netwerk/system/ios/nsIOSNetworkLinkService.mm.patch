@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..b8b2af5
 --- /dev/null
 +++ b/netwerk/system/ios/nsIOSNetworkLinkService.mm
-@@ -0,0 +1,798 @@
+@@ -0,0 +1,800 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -349,6 +349,8 @@ index 0000000..b8b2af5
 +
 +  bool detected =
 +      ProxySettingEnabled(settings, kCFNetworkProxiesHTTPEnable) ||
++      ProxySettingEnabled(settings, CFSTR("HTTPSEnable")) ||
++      ProxySettingEnabled(settings, CFSTR("SOCKSEnable")) ||
 +      ProxySettingEnabled(settings, kCFNetworkProxiesProxyAutoConfigEnable);
 +  CFRelease(settings);
 +

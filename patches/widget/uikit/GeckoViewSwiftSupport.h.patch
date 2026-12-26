@@ -1,18 +1,21 @@
 diff --git a/widget/uikit/GeckoViewSwiftSupport.h b/widget/uikit/GeckoViewSwiftSupport.h
-index e68fca9134c0..ffd7351f28a0 100644
+index e68fca9134c0..30b4f77d3a40 100644
 --- a/widget/uikit/GeckoViewSwiftSupport.h
 +++ b/widget/uikit/GeckoViewSwiftSupport.h
 @@ -17,15 +17,71 @@
  #  define MOZ_END_EXTERN_C
  #endif
- 
+-
++
 +#import <AVFoundation/AVSampleBufferDisplayLayer.h>
  #import <Foundation/Foundation.h>
  #import <UIKit/UIKit.h>
  #import <xpc/xpc.h>
- 
+-
++
  @protocol SwiftEventDispatcher;
- 
+-
++
 +typedef NS_ENUM(NSInteger, GeckoInputHandling) {
 +  GeckoInputHandlingUnhandled = 0,
 +  GeckoInputHandlingBrowser = 1,
@@ -72,11 +75,13 @@ index e68fca9134c0..ffd7351f28a0 100644
 +- (void)childProcessDidStartWithPID:(int32_t)pid
 +                        processType:(NSString*)processType;
  @end
- 
+-
++
  @protocol GeckoProcessExtension <NSObject>
 @@ -55,8 +111,27 @@
  @end
- 
+-
++
  @protocol GeckoViewWindow <NSObject>
 +// Window
  - (UIView*)view;
@@ -89,7 +94,7 @@ index e68fca9134c0..ffd7351f28a0 100644
 +- (AVSampleBufferDisplayLayer*)pictureInPictureDisplayLayer;
 +
 +// Layout
-+- (void)setDynamicToolbarMaxHeight:(CGFloat)height;
++- (void)setDynamicToolbarMaxHeight:(CGFloat)height minHeight:(CGFloat)minHeight;
 +- (void)setContentOffsets:(CGFloat)top
 +                   bottom:(CGFloat)bottom
 +                 topInset:(CGFloat)topInset
@@ -100,5 +105,6 @@ index e68fca9134c0..ffd7351f28a0 100644
 +- (BOOL)focusForHardwareKeyboard;
 +- (BOOL)isInHardwareKeyboardMode;
  @end
- 
+-
++
  MOZ_BEGIN_EXTERN_C
