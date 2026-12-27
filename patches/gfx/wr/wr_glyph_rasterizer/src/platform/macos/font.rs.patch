@@ -1,8 +1,15 @@
 diff --git a/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs b/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs
-index 3e18b99adaa5..283ae3118a3b 100644
+index 3e18b99ada..55ffe26d36 100644
 --- a/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs
 +++ b/gfx/wr/wr_glyph_rasterizer/src/platform/macos/font.rs
-@@ -21,6 +21,10 @@ use core_graphics::geometry::{CG_AFFINE_TRANSFORM_IDENTITY, CGRect};
+@@ -15,12 +15,17 @@ use core_graphics::base::{kCGBitmapByteOrder32Little};
+ use core_graphics::color_space::CGColorSpace;
+ use core_graphics::context::CGContext;
+ use core_graphics::context::{CGBlendMode, CGTextDrawingMode};
++use core_graphics::data_provider::CGDataProvider;
+ use core_graphics::font::{CGFont, CGGlyph};
+ use core_graphics::geometry::{CGAffineTransform, CGPoint, CGSize};
+ use core_graphics::geometry::{CG_AFFINE_TRANSFORM_IDENTITY, CGRect};
  use core_text::font::CTFont;
  use core_text::font_descriptor::{CTFontDescriptor, kCTFontDefaultOrientation};
  use core_text::font_descriptor::{kCTFontURLAttribute, kCTFontVariationAttribute};
@@ -13,7 +20,7 @@ index 3e18b99adaa5..283ae3118a3b 100644
  use core_text::font_manager;
  use euclid::default::Size2D;
  use crate::gamma_lut::{ColorLut, GammaLut};
-@@ -28,12 +32,13 @@ use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
+@@ -28,12 +33,13 @@ use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
  use crate::rasterizer::{GlyphFormat, GlyphRasterError, GlyphRasterResult, RasterizedGlyph};
  use crate::types::FastHashMap;
  use std::collections::hash_map::Entry;
@@ -28,13 +35,12 @@ index 3e18b99adaa5..283ae3118a3b 100644
      // Table mapping a sized font key with variations to its instantiated CoreText font.
      ct_fonts: FastHashMap<(FontKey, FontSize, Vec<FontVariation>), CTFont>,
      #[allow(dead_code)]
-@@ -42,6 +47,55 @@ pub struct FontContext {
+@@ -42,6 +48,54 @@ pub struct FontContext {
      gamma_lut: GammaLut,
  }
  
 +struct FontDescriptorEntry {
-+    descriptor: CTFontDescriptor,
-+    is_system_font: bool,
++    font: CGFont,
 +}
 +
 +enum NativeFontResolutionError {
@@ -84,54 +90,42 @@ index 3e18b99adaa5..283ae3118a3b 100644
  // core text is safe to use on multiple threads and non-shareable resources are
  // all hidden inside their font context.
  unsafe impl Send for FontContext {}
-@@ -200,8 +254,29 @@ fn get_glyph_metrics(
+@@ -200,24 +254,80 @@ fn get_glyph_metrics(
      }
  }
  
 -fn new_ct_font_with_variations(ct_font_desc: &CTFontDescriptor, size: f64, variations: &[FontVariation]) -> CTFont {
 -    let ct_font = core_text::font::new_from_descriptor(ct_font_desc, size);
-+fn new_ct_font(
-+    ct_font_desc: &CTFontDescriptor,
-+    size: f64,
-+    is_system_font: bool,
-+) -> CTFont {
-+    #[cfg(target_os = "ios")]
-+    if is_system_font {
-+        return core_text::font::new_from_descriptor_and_options(
-+            ct_font_desc,
-+            size,
-+            core_text::font::kCTFontOptionsPreferSystemFont,
-+        );
-+    }
-+    core_text::font::new_from_descriptor(ct_font_desc, size)
++fn new_ct_font(cg_font: &CGFont, size: f64) -> CTFont {
++    core_text::font::new_from_CGFont(cg_font, size)
 +}
 +
 +fn new_ct_font_with_variations(
-+    ct_font_desc: &CTFontDescriptor,
++    cg_font: &CGFont,
 +    size: f64,
 +    variations: &[FontVariation],
-+    is_system_font: bool,
 +) -> CTFont {
-+    let ct_font = new_ct_font(ct_font_desc, size, is_system_font);
      if variations.is_empty() {
-         return ct_font;
+-        return ct_font;
++        return new_ct_font(cg_font, size);
      }
-@@ -215,9 +290,69 @@ fn new_ct_font_with_variations(ct_font_desc: &CTFontDescriptor, size: f64, varia
+     let mut vals: Vec<(CFNumber, CFNumber)> = Vec::with_capacity(variations.len() as usize);
+     for variation in variations {
+         vals.push((CFNumber::from(variation.tag as i64), CFNumber::from(variation.value as f64)));
+     }
+     if vals.is_empty() {
+-        return ct_font;
++        return new_ct_font(cg_font, size);
+     }
      let vals_dict = CFDictionary::from_CFType_pairs(&vals);
-     let variation_attribute = unsafe { CFString::wrap_under_get_rule(kCTFontVariationAttribute) };
-     let attrs_dict = CFDictionary::from_CFType_pairs(&[(variation_attribute, vals_dict)]);
+-    let variation_attribute = unsafe { CFString::wrap_under_get_rule(kCTFontVariationAttribute) };
+-    let attrs_dict = CFDictionary::from_CFType_pairs(&[(variation_attribute, vals_dict)]);
 -    let ct_var_font_desc = ct_font.copy_descriptor().create_copy_with_attributes(attrs_dict.to_untyped()).unwrap();
 -    core_text::font::new_from_descriptor(&ct_var_font_desc, size)
- 
-+    if let Ok(ct_var_font_desc) = ct_font
-+        .copy_descriptor()
-+        .create_copy_with_attributes(attrs_dict.to_untyped())
-+    {
-+        return new_ct_font(&ct_var_font_desc, size, is_system_font);
-+    }
-+
-+    ct_font
-+
++    let variations_dict: CFDictionary<CFString, CFNumber> = unsafe {
++        CFDictionary::wrap_under_get_rule(vals_dict.as_concrete_TypeRef())
++    };
++    core_text::font::new_from_CGFont_with_variations(cg_font, size, &variations_dict)
 +}
 +
 +#[cfg(target_os = "ios")]
@@ -160,13 +154,13 @@ index 3e18b99adaa5..283ae3118a3b 100644
 +
 +fn resolve_native_font(
 +    handle: &NativeFontHandle,
-+) -> Result<(CTFontDescriptor, bool), NativeFontResolutionError> {
++) -> Result<CGFont, NativeFontResolutionError> {
 +    #[cfg(target_os = "ios")]
 +    if handle.is_system_font {
 +        let font = new_system_ui_font(&handle.name, handle.system_font_traits)?;
-+        return Ok((font.copy_descriptor(), true));
++        return Ok(font.copy_to_CGFont());
 +    }
-+
+ 
 +    let requested = CFString::new(&handle.name);
 +    let font = CGFont::from_name(&requested).map_err(|_| {
 +        NativeFontResolutionError::NotFound {
@@ -181,14 +175,18 @@ index 3e18b99adaa5..283ae3118a3b 100644
 +            resolved,
 +        });
 +    }
-+    Ok((
-+        core_text::font::new_from_CGFont(&font, 0.).copy_descriptor(),
-+        false,
-+    ))
++    Ok(font)
  }
  
  // We rely on Gecko to determine whether the font may have color glyphs to avoid
-@@ -257,7 +392,13 @@ impl FontContext {
+@@ -252,12 +362,17 @@ impl FontContext {
+         }
+ 
+         assert_eq!(index, 0);
+-        let data = CFData::from_arc(bytes);
+-        let ct_font_desc = match font_manager::create_font_descriptor_with_data(data) {
++        let provider = CGDataProvider::from_buffer(bytes);
++        let cg_font = match CGFont::from_data_provider(provider) {
              Err(_) => return,
              Ok(cg_font) => cg_font,
          };
@@ -196,14 +194,13 @@ index 3e18b99adaa5..283ae3118a3b 100644
 +        self.ct_font_descs.insert(
 +            *font_key,
 +            FontDescriptorEntry {
-+                descriptor: ct_font_desc,
-+                is_system_font: false,
++                font: cg_font,
 +            },
 +        );
      }
  
      /// Whether the font described by `template` contains embedded bitmap
-@@ -274,34 +415,16 @@ impl FontContext {
+@@ -274,51 +389,19 @@ impl FontContext {
              return;
          }
  
@@ -235,7 +232,19 @@ index 3e18b99adaa5..283ae3118a3b 100644
 -            core_text::font::new_from_CGFont(&cg_font, 0.).copy_descriptor()
 -        } else {
 -            core_text::font_descriptor::new_from_postscript_name(&cf_name)
-+        let (mut desc, is_system_font) = match resolve_native_font(&native_font_handle) {
+-        };
+-
+-        // If the NativeFontHandle includes a file path, add this to the descriptor
+-        // to disambiguate cases where multiple installed fonts have the same psname.
+-        if native_font_handle.path.len() > 0 {
+-            let cf_path = CFString::new(&native_font_handle.path);
+-            let url_attribute = unsafe { CFString::wrap_under_get_rule(kCTFontURLAttribute) };
+-            let attrs = CFDictionary::from_CFType_pairs(&[
+-                (url_attribute, CFURL::from_file_system_path(cf_path, kCFURLPOSIXPathStyle, false)),
+-            ]);
+-            if let Ok(desc_with_path) = desc.create_copy_with_attributes(attrs.to_untyped()) {
+-                desc = desc_with_path;
++        let font = match resolve_native_font(&native_font_handle) {
 +            Ok(font) => font,
 +            Err(error) => {
 +                println!(
@@ -244,27 +253,17 @@ index 3e18b99adaa5..283ae3118a3b 100644
 +                    error
 +                );
 +                return;
-+            }
-         };
- 
-         // If the NativeFontHandle includes a file path, add this to the descriptor
-@@ -317,8 +440,13 @@ impl FontContext {
              }
-         }
+-        }
++        };
  
 -        self.ct_font_descs
 -            .insert(*font_key, desc);
-+        self.ct_font_descs.insert(
-+            *font_key,
-+            FontDescriptorEntry {
-+                descriptor: desc,
-+                is_system_font,
-+            },
-+        );
++        self.ct_font_descs.insert(*font_key, FontDescriptorEntry { font });
      }
  
      pub fn delete_font(&mut self, font_key: &FontKey) {
-@@ -344,8 +472,13 @@ impl FontContext {
+@@ -344,8 +427,12 @@ impl FontContext {
              match self.ct_fonts.entry((font_key, FontSize::from_f64_px(size), variations.to_vec())) {
                  Entry::Occupied(entry) => Some((*entry.get()).clone()),
                  Entry::Vacant(entry) => {
@@ -272,15 +271,14 @@ index 3e18b99adaa5..283ae3118a3b 100644
 -                    let ct_font = new_ct_font_with_variations(ct_font_desc, size, variations);
 +                    let font_desc = self.ct_font_descs.get(&font_key)?;
 +                    let ct_font = new_ct_font_with_variations(
-+                        &font_desc.descriptor,
++                        &font_desc.font,
 +                        size,
 +                        variations,
-+                        font_desc.is_system_font,
 +                    );
                      entry.insert(ct_font.clone());
                      Some(ct_font)
                  }
-@@ -906,4 +1039,3 @@ enum GlyphType {
+@@ -906,4 +993,3 @@ enum GlyphType {
      Vector,
      Bitmap,
  }
