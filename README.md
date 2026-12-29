@@ -6,7 +6,7 @@
 
 Reynard is an independent Gecko-based web browser for jailbroken arm64 iOS 10 devices. It packages Firefox's Gecko 156 engine in a native iOS app, so older hardware can render modern web pages. The test target is an iPad Air 1 (iPad4,1) on iOS 10.3.3.
 
-Builds and the installable IPA are on the [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases) page. The newest local build is `dist/Reynard-Jailbroken.ipa`: 156,065,429 bytes with SHA-256 `c8caf92b60da07fac0b70a80f96fb33732c1ce4f5fe15f315d90b1c99de607ac`. It includes the WebRender glyph-mapping fix for system and downloaded web fonts. The `v0.1.0-ios10` release asset is still the previous build: 156,067,915 bytes with SHA-256 `6cd32f033a692d1efa9c8e83fee00a12c6aea21fe19bb9b7c9a345b14b5d8f87`.
+Builds and the installable IPA are on the [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases) page. The `v0.1.0-ios10` release asset, also at `dist/Reynard-Jailbroken.ipa`, is 156,065,429 bytes with SHA-256 `c8caf92b60da07fac0b70a80f96fb33732c1ce4f5fe15f315d90b1c99de607ac`. It includes the WebRender glyph-mapping fix for system and downloaded web fonts.
 
 > [!WARNING]
 > This is an experimental jailbroken build. It runs without a sandbox and uses private entitlements. Do not use it for banking, email, or other sensitive accounts. It cannot be installed from the App Store or TestFlight.
@@ -19,8 +19,8 @@ Builds and the installable IPA are on the [Releases](https://github.com/thekingo
 | App | Built with xtool 2.0.0-beta.5 for `arm64-apple-ios10.0`. |
 | Device test | Confirmed on iPad Air 1 (iPad4,1), iOS 10.3.3 (14G60) on 2026-12-26. The app installs, launches, and displays web pages. |
 | Static checks | `python3 tools/development/check-ios10-gates.py` passes 160 checks with 2 toolchain warnings. `--strict` still fails on those warnings. |
-| System-font glyph fix | Added to the engine source: CoreText shaping and measurement keep the font descriptor for system-font faces that have no variation dictionary. The new local IPA includes it; it is not yet checked on the iPad. |
-| Toolbar offset backport | Backported upstream 9593607 for fixed/sticky elements, menus, pickers, viewport sizing, anchor jumps, snapping, and scroll restoration being offset by the toolbar. The new local IPA includes it; it is not checked on the iPad. |
+| System-font glyph fix | Added to the engine source: CoreText shaping and measurement keep the font descriptor for system-font faces that have no variation dictionary. The release IPA includes it; it is not yet checked on the iPad. |
+| Toolbar offset backport | Backported upstream 9593607 for fixed/sticky elements, menus, pickers, viewport sizing, anchor jumps, snapping, and scroll restoration being offset by the toolbar. The release IPA includes it; it is not checked on the iPad. |
 | Unverified features | JIT behavior, media playback/WebGL, networking/TLS details, the Helper extension acceptance, and the new UI/network fixes on the device. |
 
 ## Port features
@@ -121,7 +121,7 @@ Use `--app PATH` to point at another `Reynard.app`, `--out FILE` for another IPA
 
 ## Install on the iPad
 
-1. Download `Reynard-Jailbroken.ipa` from [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases), or build it from source below. The release asset includes the earlier post-release fixes in this README.
+1. Download `Reynard-Jailbroken.ipa` from [Releases](https://github.com/thekingofnamibia/reynard-ios10/releases), or build it from source below. The release asset includes the post-release fixes in this README, including the WebRender glyph-mapping fix.
 2. Copy the IPA to the device with Filza, SSH, or `ideviceinstaller`.
 3. Install it with Filza or your jailbreak installer. AppSync Unified must allow the signed package.
 4. Launch the app. If launch fails, collect the crash report from `/var/mobile/Library/Logs/CrashReporter/` and the syslog before changing the package.
